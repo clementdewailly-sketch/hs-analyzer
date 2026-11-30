@@ -62,13 +62,10 @@ cargo run -p hs-core --release --example replay -- cards_frFR.json Power.log   #
 ## Publier une version
 
 1. Changer `version` dans `src-tauri/Cargo.toml` (ex. `0.2.0`).
-2. Committer, puis créer et pousser le tag correspondant :
-   ```bash
-   git tag v0.2.0
-   git push origin main v0.2.0
-   ```
-3. GitHub Actions compile l'installateur, le signe et publie la version. Les apps déjà
-   installées proposent la mise à jour au démarrage (puis toutes les 6 heures).
+2. Committer et pousser sur `main`.
+3. GitHub Actions voit la nouvelle version, lance les tests, compile l'installateur, le signe,
+   crée le tag `v0.2.0` et publie la version. Les apps déjà installées proposent la mise à jour
+   au démarrage (puis toutes les 6 heures).
 
 Prérequis côté dépôt (une seule fois) : le secret `TAURI_SIGNING_PRIVATE_KEY` contenant la clé
 privée de signature des mises à jour. **Sans cette clé, plus aucune mise à jour ne peut être

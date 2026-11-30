@@ -1,17 +1,44 @@
-# Publie une nouvelle version : pousser un tag vX.Y.Z (identique à la version de src-tauri/Cargo.toml).
-# GitHub compile l'installateur Windows, le signe et met à jour latest.json : les apps installées
-# proposent alors la mise à jour toute seules.
+# Publie une nouvelle version automatiquement : il suffit de changer `version` dans
+# src-tauri/Cargo.toml et de pousser sur main. Si la version n'est pas encore publiée,
+# GitHub compile l'installateur Windows, le signe, crée le tag vX.Y.Z et met à jour
+# latest.json : les apps installées proposent alors la mise à jour toutes seules.
 name: Publication
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths:
+      - "src-tauri/Cargo.toml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      exists: ${{ steps.v.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Version à publier
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d '"' -f2)
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"; echo "v$v déjà publiée : rien à faire."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"; echo "Publication de v$v"
+          fi
+
   tests:
+    needs: version
+    if: needs.version.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,13 +46,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Tests du cœur
         run: cargo test -p hs-core --release
-      - name: La version du tag correspond à celle de l'app
-        run: |
-          v=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d '"' -f2)
-          test "v$v" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} ≠ version $v de src-tauri/Cargo.toml"; exit 1; }
 
   windows:
-    needs: tests
+    needs: [version, tests]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,9 +65,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tauriScript: npx --yes @tauri-apps/cli@2
-          tagName: ${{ github.ref_name }}
-          releaseName: "Analyseur HS ${{ github.ref_name }}"
-          releaseBody: "Voir les notes de version ci-dessous. L'app installée se met à jour automatiquement."
+          tagName: ${{ needs.version.outputs.tag }}
+          releaseName: "Analyseur HS ${{ needs.version.outputs.tag }}"
+          releaseBody: "Installe le fichier « setup.exe » ci-dessous. Les versions suivantes s'installent depuis l'app."
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
