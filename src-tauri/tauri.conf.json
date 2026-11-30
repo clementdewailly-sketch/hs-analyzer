@@ -36,7 +36,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ5Qzc3MUI4MkNGNzI2RUUKUldUdUp2Y3N1SEhIMmFsVWEzcE9hWHJ4WWkvME9DYWhMVG5GbzNJaFFiUkZ2dmZwQzNZRnNjclEK",
-      "endpoints": ["https://github.com/GITHUB_OWNER/GITHUB_REPO/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/clementdewailly-sketch/hs-analyzer/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
   }
