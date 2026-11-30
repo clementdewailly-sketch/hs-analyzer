@@ -1,0 +1,122 @@
+//! Localisation du Power.log, activation du journal (log.config) et lecture en continu.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+pub const LOG_CONFIG: &str = "[Power]\nLogLevel=1\nFilePrinting=true\nConsolePrinting=false\nScreenPrinting=false\nVerbose=true\n";
+
+/// Emplacements d'installation habituels de Hearthstone.
+pub fn default_install_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if cfg!(windows) {
+        for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if let Ok(p) = std::env::var(var) {
+                v.push(PathBuf::from(p).join("Hearthstone"));
+            }
+        }
+        for drive in ["C", "D", "E", "F"] {
+            v.push(PathBuf::from(format!(r"{drive}:\Program Files (x86)\Hearthstone")));
+            v.push(PathBuf::from(format!(r"{drive}:\Hearthstone")));
+            v.push(PathBuf::from(format!(r"{drive}:\Games\Hearthstone")));
+        }
+    } else {
+        v.push(PathBuf::from("/Applications/Hearthstone"));
+    }
+    v.dedup();
+    v
+}
+
+pub fn log_config_path() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var("LOCALAPPDATA").ok().map(|p| PathBuf::from(p).join(r"Blizzard\Hearthstone\log.config"))
+    } else {
+        std::env::var("HOME").ok().map(|h| PathBuf::from(h).join("Library/Preferences/Blizzard/Hearthstone/log.config"))
+    }
+}
+
+/// Ajoute la section [Power] au log.config si elle manque. Renvoie true si le fichier a changé.
+pub fn ensure_log_config(path: &Path) -> std::io::Result<bool> {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    if content.lines().any(|l| l.trim() == "[Power]") {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let sep = if !content.is_empty() && !content.ends_with('\n') { "\n" } else { "" };
+    std::fs::write(path, format!("{content}{sep}{LOG_CONFIG}"))?;
+    Ok(true)
+}
+
+/// Le Power.log le plus récent : Logs/Hearthstone_<date>/Power.log (ou Logs/Power.log).
+pub fn find_power_log(dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for d in dirs {
+        let logs = d.join("Logs");
+        let Ok(rd) = std::fs::read_dir(&logs) else { continue };
+        let mut cands = vec![logs.join("Power.log")];
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("Hearthstone_") {
+                cands.push(e.path().join("Power.log"));
+            }
+        }
+        for p in cands {
+            if let Ok(m) = std::fs::metadata(&p).and_then(|m| m.modified()) {
+                if best.as_ref().map_or(true, |(t, _)| m > *t) {
+                    best = Some((m, p));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Dossier d'installation qui contient un dossier Logs (pour savoir si Hearthstone est là).
+pub fn find_install(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().find(|d| d.join("Logs").is_dir() || d.join("Hearthstone.exe").is_file()).cloned()
+}
+
+/// Lecteur incrémental d'un fichier qui grossit (tolère les lignes coupées en deux).
+pub struct Tail {
+    pub path: PathBuf,
+    file: File,
+    pos: u64,
+    partial: String,
+}
+
+impl Tail {
+    pub fn open(path: PathBuf) -> std::io::Result<Self> {
+        let file = File::open(&path)?;
+        Ok(Tail { path, file, pos: 0, partial: String::new() })
+    }
+
+    /// Lit les nouvelles lignes complètes depuis le dernier appel.
+    pub fn read_lines(&mut self) -> std::io::Result<Vec<String>> {
+        let len = self.file.metadata()?.len();
+        if len < self.pos {
+            // fichier tronqué ou recréé
+            self.pos = 0;
+            self.partial.clear();
+        }
+        if len == self.pos {
+            return Ok(Vec::new());
+        }
+        self.file.seek(SeekFrom::Start(self.pos))?;
+        let mut buf = Vec::with_capacity((len - self.pos) as usize);
+        (&mut self.file).take(len - self.pos).read_to_end(&mut buf)?;
+        self.pos += buf.len() as u64;
+        self.partial.push_str(&String::from_utf8_lossy(&buf));
+        let mut lines: Vec<String> = self.partial.split('\n').map(|s| s.trim_end_matches('\r').to_string()).collect();
+        self.partial = lines.pop().unwrap_or_default();
+        Ok(lines)
+    }
+}
+
+/// Heure d'une ligne de log, en secondes depuis minuit (pour les replays).
+pub fn line_seconds(line: &str) -> Option<f64> {
+    let ts = line.get(2..18)?;
+    let (h, rest) = ts.split_once(':')?;
+    let (m, s) = rest.split_once(':')?;
+    Some(h.parse::<f64>().ok()? * 3600.0 + m.parse::<f64>().ok()? * 60.0 + s.parse::<f64>().ok()?)
+}

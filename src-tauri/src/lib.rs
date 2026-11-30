@@ -1,0 +1,120 @@
+//! Application de bureau : fenêtre, surveillance du log, base de cartes, mises à jour.
+
+mod cards;
+mod settings;
+mod watch;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use hs_core::carddb::CardDb;
+use hs_core::engine::Engine;
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
+
+use settings::Settings;
+
+struct AppState {
+    engine: Arc<Mutex<Engine>>,
+    settings: Arc<RwLock<Settings>>,
+    settings_path: PathBuf,
+}
+
+#[tauri::command]
+fn get_payload(state: State<AppState>) -> serde_json::Value {
+    serde_json::to_value(state.engine.lock().unwrap().payload()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Settings {
+    state.settings.read().unwrap().clone()
+}
+
+/// Enregistre le dossier de Hearthstone choisi par l'utilisateur.
+#[tauri::command]
+fn set_hearthstone_dir(state: State<AppState>, dir: String) -> Result<bool, String> {
+    let dir = dir.trim().trim_matches('"').to_string();
+    let found = PathBuf::from(&dir).join("Logs").is_dir() || PathBuf::from(&dir).join("Hearthstone.exe").is_file();
+    let mut s = state.settings.write().unwrap();
+    s.hearthstone_dir = if dir.is_empty() { None } else { Some(dir) };
+    s.save(&state.settings_path).map_err(|e| e.to_string())?;
+    Ok(found)
+}
+
+#[derive(Serialize)]
+struct UpdateInfo {
+    version: String,
+    notes: Option<String>,
+}
+
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone() }))
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let Some(update) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    log::info!("Installation de la version {}", update.version);
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    app.restart();
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .clear_targets()
+                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
+                .level(log::LevelFilter::Info)
+                .target(tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir { file_name: Some("analyseur".into()) }))
+                .target(tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout))
+                .build(),
+        )
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            let cache_dir = app.path().app_cache_dir()?;
+            let settings_path = config_dir.join("settings.json");
+            let settings = Arc::new(RwLock::new(Settings::load(&settings_path)));
+
+            let cards = Arc::new(RwLock::new(CardDb::default()));
+            let engine = Arc::new(Mutex::new(Engine::new(cards.clone())));
+            app.manage(AppState { engine: engine.clone(), settings: settings.clone(), settings_path });
+
+            // Base de cartes en arrière-plan : l'app démarre tout de suite, les noms arrivent ensuite.
+            {
+                let (cards, engine) = (cards.clone(), engine.clone());
+                std::thread::spawn(move || {
+                    if let Some(db) = cards::load(&cache_dir) {
+                        engine.lock().unwrap().on_cards_loaded(&db);
+                        *cards.write().unwrap() = db;
+                    }
+                });
+            }
+
+            watch::spawn(app.handle().clone(), engine, settings);
+            log::info!("Analyseur HS {} démarré", app.package_info().version);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_payload,
+            get_settings,
+            set_hearthstone_dir,
+            app_version,
+            check_update,
+            install_update
+        ])
+        .run(tauri::generate_context!())
+        .expect("erreur au lancement de l'application");
+}

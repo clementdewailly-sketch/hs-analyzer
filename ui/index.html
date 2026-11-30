@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analyseur Battlegrounds</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="update" class="banner" hidden>
+  <span id="update-text"></span>
+  <button id="update-btn" type="button">Installer et redémarrer</button>
+</div>
+
+<header>
+  <h1>Analyseur Battlegrounds</h1>
+  <div id="status">Démarrage…</div>
+  <div class="facts" id="facts"></div>
+  <button id="settings-btn" class="ghost" type="button" aria-expanded="false" aria-controls="settings">Réglages</button>
+</header>
+
+<section id="settings" class="settings" hidden>
+  <label for="hs-dir">Dossier d'installation de Hearthstone</label>
+  <p class="hint">À renseigner seulement si l'analyseur ne trouve pas le jeu. Exemple : <code>D:\Jeux\Hearthstone</code></p>
+  <div class="row">
+    <input id="hs-dir" type="text" spellcheck="false" placeholder="Détection automatique">
+    <button id="hs-dir-save" type="button">Enregistrer</button>
+  </div>
+  <p id="hs-dir-result" class="hint" role="status"></p>
+  <p class="hint">Version <span id="version"></span></p>
+</section>
+
+<main>
+  <section id="idle" hidden>
+    <h2 id="idle-title">Aucune partie en cours</h2>
+    <p id="idle-text">Lance une partie de Battlegrounds : l'analyse démarre dès le choix du héros.</p>
+  </section>
+
+  <aside id="leaderboard" hidden>
+    <h2>Classement</h2>
+    <ol id="heroes"></ol>
+  </aside>
+
+  <div id="game" hidden>
+    <section id="verdict">
+      <p class="title" id="v-title"></p>
+      <p class="sub" id="v-sub"></p>
+      <div class="scale" id="v-scale" role="img">
+        <div class="w"><span></span></div><div class="t"><span></span></div><div class="l"><span></span></div>
+      </div>
+      <div class="legend"><span><i class="sw-w"></i>Victoire</span><span><i class="sw-t"></i>Égalité</span><span><i class="sw-l"></i>Défaite</span></div>
+      <p class="verdict-text" id="v-text"></p>
+    </section>
+
+    <section class="board-block">
+      <h2 id="opp-title">Board adverse</h2>
+      <div class="board" id="opp-board"></div>
+    </section>
+    <section class="board-block">
+      <h2>Ton board</h2>
+      <div class="board" id="my-board"></div>
+    </section>
+
+    <section class="board-block">
+      <h2>Combats de la partie</h2>
+      <div id="history"></div>
+    </section>
+    <section class="notes" id="notes"></section>
+  </div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

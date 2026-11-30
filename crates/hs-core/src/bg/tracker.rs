@@ -1,0 +1,363 @@
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+use super::view::*;
+use crate::carddb::CardDb;
+use crate::powerlog::{Entity, Game, Listener, Val};
+
+const BOARD_TAGS: [&str; 15] = [
+    "ZONE", "ZONE_POSITION", "ATK", "HEALTH", "DAMAGE", "CONTROLLER", "TAUNT", "DIVINE_SHIELD", "POISONOUS",
+    "VENOMOUS", "REBORN", "WINDFURY", "MEGA_WINDFURY", "STEALTH", "PREMIUM",
+];
+const HERO_TAGS: [&str; 5] = ["HEALTH", "DAMAGE", "ARMOR", "PLAYER_TECH_LEVEL", "PLAYER_LEADERBOARD_PLACE"];
+
+/// Événements de haut niveau produits par le tracker.
+#[derive(Clone, Debug)]
+pub enum BgEvent {
+    GameStart,
+    ShopStart { turn: i64 },
+    BoardChanged,
+    NextOpponent,
+    CombatStart(Box<CombatSnapshot>),
+    CombatEnd(CombatOutcome),
+    GameEnd { place: Option<i64> },
+    StateChanged,
+}
+
+fn hero_hp(h: &Entity) -> i64 {
+    h.int("HEALTH") - h.int("DAMAGE") + h.int("ARMOR")
+}
+
+struct PendingCombat {
+    turn: i64,
+    opponent_id: i64,
+    hp_before: HashMap<i64, i64>,
+    /// La copie du héros adverse est en place : on attend le premier bloc
+    hero_ready: bool,
+    snapshot_taken: bool,
+}
+
+pub struct BgTracker {
+    cards: Arc<RwLock<CardDb>>,
+    pub phase: &'static str,
+    pub turn: i64,
+    combat: Option<PendingCombat>,
+    /// PLAYER_ID adverse -> dernier board vu
+    last_boards: HashMap<i64, KnownBoard>,
+    history: Vec<CombatOutcome>,
+    place: Option<i64>,
+    board_dirty: bool,
+    state_dirty: bool,
+    /// Événements en attente, vidés par le moteur
+    pub events: Vec<BgEvent>,
+}
+
+impl BgTracker {
+    pub fn new(cards: Arc<RwLock<CardDb>>) -> Self {
+        BgTracker {
+            cards,
+            phase: "idle",
+            turn: 0,
+            combat: None,
+            last_boards: HashMap::new(),
+            history: Vec::new(),
+            place: None,
+            board_dirty: false,
+            state_dirty: false,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn is_bg(game_type: &str) -> bool {
+        game_type.contains("BATTLEGROUNDS")
+    }
+
+    // --- accès -------------------------------------------------------------------
+    fn my_hero<'g>(&self, g: &'g Game) -> Option<&'g Entity> {
+        g.local_player().and_then(|p| g.get(p.int("HERO_ENTITY") as u32))
+    }
+
+    /// PLAYER_ID -> héros portant les infos du classement (hors copies de combat).
+    fn leaderboard<'g>(&self, g: &'g Game) -> HashMap<i64, &'g Entity> {
+        let mut out: HashMap<i64, &Entity> = HashMap::new();
+        for e in g.entities.values() {
+            let pid = e.int("PLAYER_ID");
+            if e.cardtype() != "HERO" || pid == 0 || e.int("PLAYER_LEADERBOARD_PLACE") == 0 || e.flag("BACON_COMBAT_PHASE_HERO") {
+                continue;
+            }
+            match out.get(&pid) {
+                Some(prev) if prev.id > e.id => {}
+                _ => {
+                    out.insert(pid, e);
+                }
+            }
+        }
+        out
+    }
+
+    fn board_of<'g>(&self, g: &'g Game, controller: i64) -> Vec<&'g Entity> {
+        let mut b: Vec<&Entity> = g
+            .entities
+            .values()
+            .filter(|e| e.controller() == controller && e.zone() == "PLAY" && e.cardtype() == "MINION")
+            .collect();
+        b.sort_by_key(|e| e.int("ZONE_POSITION"));
+        b
+    }
+
+    fn minion_view(&self, db: &CardDb, e: &Entity) -> MinionView {
+        let mut races = db.races(&e.card_id);
+        if races.is_empty() && !e.str("CARDRACE").is_empty() {
+            races.push(e.str("CARDRACE").to_string());
+        }
+        let tier = match e.int("TECH_LEVEL") {
+            0 => db.tech_level(&e.card_id) as i64,
+            t => t,
+        };
+        MinionView {
+            id: e.id,
+            card_id: e.card_id.clone(),
+            name: db.name(&e.card_id),
+            atk: e.int("ATK") as i32,
+            hp: (e.int("HEALTH") - e.int("DAMAGE")) as i32,
+            tier: tier as i32,
+            golden: e.flag("PREMIUM"),
+            taunt: e.flag("TAUNT"),
+            divine_shield: e.flag("DIVINE_SHIELD"),
+            poisonous: e.flag("POISONOUS"),
+            venomous: e.flag("VENOMOUS"),
+            reborn: e.flag("REBORN"),
+            stealth: e.flag("STEALTH"),
+            windfury: if e.flag("MEGA_WINDFURY") {
+                4
+            } else if e.flag("WINDFURY") {
+                2
+            } else {
+                1
+            },
+            races,
+            special: SPECIAL_TAGS.iter().copied().filter(|t| e.flag(t)).collect(),
+            art: db.art(&e.card_id),
+        }
+    }
+
+    fn hero_view(&self, db: &CardDb, h: &Entity) -> HeroView {
+        HeroView {
+            player_id: h.int("PLAYER_ID"),
+            card_id: h.card_id.clone(),
+            name: db.name(&h.card_id),
+            hp: hero_hp(h).max(0),
+            armor: h.int("ARMOR"),
+            tier: h.int("PLAYER_TECH_LEVEL"),
+            place: h.int("PLAYER_LEADERBOARD_PLACE"),
+            dead: hero_hp(h) <= 0,
+            art: db.art(&h.card_id),
+        }
+    }
+
+    fn board_views(&self, g: &Game, controller: i64) -> Vec<MinionView> {
+        let db = self.cards.read().unwrap();
+        self.board_of(g, controller).into_iter().map(|e| self.minion_view(&db, e)).collect()
+    }
+
+    fn next_opponent_id(&self, g: &Game) -> i64 {
+        g.local_player().map_or(0, |p| p.int("NEXT_OPPONENT_PLAYER_ID"))
+    }
+
+    // --- logique de phase -------------------------------------------------------
+    fn start(&mut self, g: &Game) {
+        *self = BgTracker::new(self.cards.clone());
+        let turn = g.game_entity().map_or(0, |e| e.int("TURN"));
+        self.turn = (turn + 1) / 2;
+        self.phase = if turn > 0 && turn % 2 == 0 { "combat" } else { "shop" };
+        self.events.push(BgEvent::GameStart);
+        self.board_dirty = true;
+        self.state_dirty = true;
+    }
+
+    fn on_turn(&mut self, g: &Game, turn: i64) {
+        if turn % 2 == 0 {
+            let hp_before = self.leaderboard(g).into_iter().map(|(pid, h)| (pid, hero_hp(h))).collect();
+            self.phase = "combat";
+            self.combat = Some(PendingCombat {
+                turn: self.turn,
+                opponent_id: self.next_opponent_id(g),
+                hp_before,
+                hero_ready: false,
+                snapshot_taken: false,
+            });
+        } else {
+            if self.combat.is_some() {
+                self.finish_combat(g);
+            }
+            self.turn = (turn + 1) / 2;
+            self.phase = "shop";
+            self.board_dirty = true;
+            self.events.push(BgEvent::ShopStart { turn: self.turn });
+        }
+        self.state_dirty = true;
+    }
+
+    fn snapshot_combat(&mut self, g: &Game) {
+        let Some(c) = self.combat.as_mut() else { return };
+        c.snapshot_taken = true;
+        let dummy = g.other_pid().unwrap_or(0);
+        // Le héros de combat porte maintenant le PLAYER_ID de l'adversaire (2026) ;
+        // sinon on se fie à NEXT_OPPONENT_PLAYER_ID.
+        let copy = g.player(dummy).and_then(|p| g.get(p.int("HERO_ENTITY") as u32));
+        if let Some(pid) = copy.map(|h| h.int("PLAYER_ID")).filter(|p| *p > 0) {
+            c.opponent_id = pid;
+        }
+        let (turn, opp_id) = (c.turn, c.opponent_id);
+        let hp_before = c.hp_before.clone();
+
+        let my_board = self.board_views(g, g.local_pid.unwrap_or(0));
+        let opp_board = self.board_views(g, dummy);
+        let db = self.cards.read().unwrap();
+        let lb = self.leaderboard(g);
+        let mut me = self.my_hero(g).map(|h| self.hero_view(&db, lb.get(&h.int("PLAYER_ID")).copied().unwrap_or(h)));
+        let mut opponent = lb.get(&opp_id).map(|h| self.hero_view(&db, h)).or_else(|| copy.map(|h| self.hero_view(&db, h)));
+        // Le serveur applique les dégâts tout de suite : on affiche les PV d'avant le combat.
+        for h in [me.as_mut(), opponent.as_mut()].into_iter().flatten() {
+            if let Some(hp) = hp_before.get(&h.player_id) {
+                h.hp = *hp;
+            }
+        }
+        drop(db);
+        let snap = CombatSnapshot {
+            turn,
+            me,
+            opponent,
+            my_board,
+            opp_board: opp_board.clone(),
+            damage_cap: g.game_entity().map_or(0, |e| e.int("BACON_COMBAT_DAMAGE_CAP")),
+        };
+        if opp_id > 0 {
+            self.last_boards.insert(opp_id, KnownBoard { turn, board: opp_board });
+        }
+        self.events.push(BgEvent::CombatStart(Box::new(snap)));
+    }
+
+    fn finish_combat(&mut self, g: &Game) {
+        let Some(c) = self.combat.take() else { return };
+        let lb = self.leaderboard(g);
+        let my_pid = self.my_hero(g).map_or(0, |h| h.int("PLAYER_ID"));
+        let hp_now = |pid: i64| lb.get(&pid).map(|h| hero_hp(h));
+        let lost = match (c.hp_before.get(&my_pid), hp_now(my_pid)) {
+            (Some(b), Some(n)) => b - n,
+            _ => 0,
+        };
+        let dealt = match (c.hp_before.get(&c.opponent_id), hp_now(c.opponent_id)) {
+            (Some(b), Some(n)) => b - n,
+            _ => 0,
+        };
+        let (result, damage) = if lost > 0 {
+            (Outcome::Loss, lost)
+        } else if dealt > 0 {
+            (Outcome::Win, dealt)
+        } else {
+            (Outcome::Tie, 0)
+        };
+        let o = CombatOutcome { turn: c.turn, result, damage, opponent_id: c.opponent_id };
+        self.history.push(o.clone());
+        self.events.push(BgEvent::CombatEnd(o));
+    }
+
+    /// À appeler quand le log se calme : publie les changements de board / d'état.
+    pub fn tick(&mut self) {
+        if self.board_dirty && self.phase == "shop" {
+            self.events.push(BgEvent::BoardChanged);
+        }
+        self.board_dirty = false;
+        if self.state_dirty {
+            self.state_dirty = false;
+            self.events.push(BgEvent::StateChanged);
+        }
+    }
+
+    pub fn state(&self, g: &Game) -> BgState {
+        let db = self.cards.read().unwrap();
+        let lb = self.leaderboard(g);
+        let me = self.my_hero(g).map(|h| self.hero_view(&db, lb.get(&h.int("PLAYER_ID")).copied().unwrap_or(h)));
+        let next = lb.get(&self.next_opponent_id(g)).map(|h| self.hero_view(&db, h));
+        let mut leaderboard: Vec<HeroView> = lb.values().map(|h| self.hero_view(&db, h)).collect();
+        leaderboard.sort_by_key(|h| if h.place > 0 { h.place } else { 99 });
+        let lp = g.local_player();
+        let board = self.board_of(g, g.local_pid.unwrap_or(0)).into_iter().map(|e| self.minion_view(&db, e)).collect();
+        BgState {
+            phase: self.phase,
+            turn: self.turn,
+            gold: lp.map_or(0, |p| p.int("RESOURCES") - p.int("RESOURCES_USED") + p.int("TEMP_RESOURCES")),
+            tier: lp.map_or(0, |p| p.int("PLAYER_TECH_LEVEL")),
+            me,
+            board,
+            leaderboard,
+            next_opponent_board: next.as_ref().and_then(|n| self.last_boards.get(&n.player_id).cloned()),
+            next_opponent: next,
+            history: self.history.clone(),
+            place: self.place,
+        }
+    }
+}
+
+impl Listener for BgTracker {
+    fn on_game_start(&mut self, g: &Game) {
+        self.start(g);
+    }
+
+    fn on_tag(&mut self, g: &Game, id: u32, tag: &str, old: Option<&Val>, new: &Val) {
+        if id == g.game_entity_id {
+            if tag == "TURN" {
+                if let Val::Int(t) = new {
+                    self.on_turn(g, *t);
+                }
+            }
+            return;
+        }
+        let Some(e) = g.get(id) else { return };
+        let local = g.local_pid.unwrap_or(-1);
+
+        if e.is_player {
+            let pid = e.int("PLAYER_ID");
+            if pid == local {
+                match tag {
+                    "NEXT_OPPONENT_PLAYER_ID" => self.events.push(BgEvent::NextOpponent),
+                    "PLAYSTATE" if matches!(new, Val::Str(s) if s == "WON" || s == "LOST" || s == "CONCEDED") => {
+                        self.place = self.my_hero(g).map(|h| h.int("PLAYER_LEADERBOARD_PLACE"));
+                        self.phase = "over";
+                        self.events.push(BgEvent::GameEnd { place: self.place });
+                    }
+                    _ => {}
+                }
+                self.state_dirty = true;
+            } else if tag == "HERO_ENTITY" {
+                // Le joueur fictif passe sur la copie du héros adverse : le combat s'installe
+                if let (Some(c), Val::Int(hid)) = (self.combat.as_mut(), new) {
+                    let is_bob = g.get(*hid as u32).map_or(true, |h| h.card_id.starts_with("TB_BaconShopBob"));
+                    if !is_bob && !c.snapshot_taken {
+                        c.hero_ready = true;
+                    }
+                }
+            }
+            return;
+        }
+
+        match e.cardtype() {
+            "MINION" if self.phase == "shop" && BOARD_TAGS.contains(&tag) => {
+                let was_mine = tag == "CONTROLLER" && matches!(old, Some(Val::Int(c)) if *c == local);
+                if e.controller() == local || was_mine {
+                    self.board_dirty = true;
+                    self.state_dirty = true;
+                }
+            }
+            "HERO" if HERO_TAGS.contains(&tag) => self.state_dirty = true,
+            _ => {}
+        }
+    }
+
+    fn on_block_start(&mut self, g: &Game, _bt: &str, _e: Option<u32>) {
+        if self.combat.as_ref().map_or(false, |c| c.hero_ready && !c.snapshot_taken) {
+            self.snapshot_combat(g);
+        }
+    }
+}

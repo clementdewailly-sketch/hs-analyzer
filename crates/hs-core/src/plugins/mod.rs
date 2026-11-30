@@ -1,0 +1,64 @@
+//! Plugins : chaque fonctionnalité d'analyse est un plugin qui réagit aux événements
+//! du tracker et publie des conseils.
+//!
+//! Ajouter un plugin = créer un fichier dans ce dossier, implémenter `Plugin`,
+//! puis l'ajouter à `all()` ci-dessous.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::bg::{BgEvent, BgTracker};
+use crate::powerlog::Game;
+use crate::sim::Effects;
+
+pub mod combat_sim;
+
+pub fn all() -> Vec<Box<dyn Plugin>> {
+    vec![Box::new(combat_sim::CombatSim::new(5000))]
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Advice {
+    pub plugin: &'static str,
+    pub key: &'static str,
+    pub title: String,
+    pub text: String,
+    /// info | good | warn | danger
+    pub level: &'static str,
+    pub data: Value,
+    /// horodatage (ms depuis l'époque Unix)
+    pub ts: u64,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub type AdviceStore = BTreeMap<(&'static str, &'static str), Advice>;
+
+/// Ce qu'un plugin voit et peut faire pendant un événement.
+pub struct Ctx<'a> {
+    pub game: &'a Game,
+    pub tracker: &'a BgTracker,
+    pub fx: &'a Effects,
+    /// false pendant le rattrapage d'un log déjà écrit : éviter les calculs lourds
+    pub live: bool,
+    pub(crate) advice: &'a mut AdviceStore,
+}
+
+impl Ctx<'_> {
+    pub fn advise(&mut self, plugin: &'static str, key: &'static str, title: String, text: String, level: &'static str, data: Value) {
+        self.advice.insert((plugin, key), Advice { plugin, key, title, text, level, data, ts: now_ms() });
+    }
+    pub fn clear(&mut self, plugin: &'static str, key: &'static str) {
+        self.advice.remove(&(plugin, key));
+    }
+}
+
+pub trait Plugin: Send {
+    fn name(&self) -> &'static str;
+    fn title(&self) -> &'static str;
+    fn on_event(&mut self, ev: &BgEvent, ctx: &mut Ctx);
+}
