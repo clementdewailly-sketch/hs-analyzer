@@ -2,6 +2,7 @@
 # src-tauri/Cargo.toml et de pousser sur main. Si la version n'est pas encore publiée,
 # GitHub compile l'installateur Windows, le signe, crée le tag vX.Y.Z et met à jour
 # latest.json : les apps installées proposent alors la mise à jour toutes seules.
+# Relancer à la main : onglet Actions → Publication → Run workflow.
 name: Publication
 
 on:
