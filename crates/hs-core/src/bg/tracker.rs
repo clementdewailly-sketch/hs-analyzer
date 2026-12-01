@@ -3,7 +3,7 @@ use std::sync::{Arc, RwLock};
 
 use super::view::*;
 use crate::carddb::CardDb;
-use crate::powerlog::{Entity, Game, Listener, Val};
+use crate::powerlog::{Choice, Entity, Game, Listener, Val};
 
 const BOARD_TAGS: [&str; 15] = [
     "ZONE", "ZONE_POSITION", "ATK", "HEALTH", "DAMAGE", "CONTROLLER", "TAUNT", "DIVINE_SHIELD", "POISONOUS",
@@ -26,6 +26,12 @@ pub enum BgEvent {
     TavernChanged,
     /// Un tour complet (recrutement + combat) est terminé
     TurnRecorded(Box<TurnRecord>),
+    /// Héros proposés, puis héros choisi
+    HeroOptions(HeroChoice),
+    HeroChosen(HeroChoice),
+    /// Découverte proposée, puis résolue
+    DiscoverOffered(Discover),
+    DiscoverChosen(Discover),
 }
 
 fn hero_hp(h: &Entity) -> i64 {
@@ -39,6 +45,8 @@ struct PendingCombat {
     /// La copie du héros adverse est en place : on attend le premier bloc
     hero_ready: bool,
     snapshot_taken: bool,
+    /// Attaques réelles (ID de cartes)
+    attacks: Vec<[String; 2]>,
 }
 
 pub struct BgTracker {
@@ -57,6 +65,10 @@ pub struct BgTracker {
     record: Option<TurnRecord>,
     /// Types vus dans la partie (bits de `sim::engine::RACES`)
     lobby_races: u16,
+    hero_choice: Option<HeroChoice>,
+    discover: Option<Discover>,
+    /// Découvertes résolues pendant ce tour (avant que le TurnRecord n'existe, ex. tour 1)
+    discovers_done: Vec<Discover>,
     /// Événements en attente, vidés par le moteur
     pub events: Vec<BgEvent>,
 }
@@ -76,6 +88,9 @@ impl BgTracker {
             tavern_dirty: false,
             record: None,
             lobby_races: 0,
+            hero_choice: None,
+            discover: None,
+            discovers_done: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -140,6 +155,7 @@ impl BgTracker {
             venomous: e.flag("VENOMOUS"),
             reborn: e.flag("REBORN"),
             stealth: e.flag("STEALTH"),
+            resilient: e.flag("KEYWORD_RESILIENT"),
             windfury: if e.flag("MEGA_WINDFURY") {
                 4
             } else if e.flag("WINDFURY") {
@@ -302,6 +318,10 @@ impl BgTracker {
     }
 
     fn on_turn(&mut self, g: &Game, turn: i64) {
+        // Une découverte sans réponse (choix automatique du jeu) ne reste pas affichée.
+        if let Some(d) = self.discover.take() {
+            self.discovers_done.push(d);
+        }
         if turn % 2 == 0 {
             if self.record.is_some() {
                 let board = self.board_views(g, g.local_pid.unwrap_or(0));
@@ -321,6 +341,7 @@ impl BgTracker {
                 hp_before,
                 hero_ready: false,
                 snapshot_taken: false,
+                attacks: Vec::new(),
             });
         } else {
             if self.combat.is_some() {
@@ -331,11 +352,24 @@ impl BgTracker {
             self.board_dirty = true;
             self.tavern_dirty = true;
             let me = self.my_hero(g);
+            let mut lobby: Vec<LobbyEntry> = self
+                .leaderboard(g)
+                .values()
+                .map(|h| LobbyEntry {
+                    player_id: h.int("PLAYER_ID"),
+                    hero: h.card_id.clone(),
+                    hp: hero_hp(h).max(0),
+                    tier: h.int("PLAYER_TECH_LEVEL"),
+                    place: h.int("PLAYER_LEADERBOARD_PLACE"),
+                })
+                .collect();
+            lobby.sort_by_key(|e| e.place);
             self.record = Some(TurnRecord {
                 turn: self.turn,
                 hero: me.map_or(String::new(), |h| h.card_id.clone()),
                 hp_start: me.map_or(0, hero_hp),
                 tier_start: g.local_player().map_or(0, |p| p.int("PLAYER_TECH_LEVEL")),
+                lobby,
                 ..Default::default()
             });
             self.events.push(BgEvent::ShopStart { turn: self.turn });
@@ -400,6 +434,10 @@ impl BgTracker {
     }
 
     fn finish_combat(&mut self, g: &Game) {
+        self.finish_combat_with(g, None);
+    }
+
+    fn finish_combat_with(&mut self, g: &Game, forced: Option<Outcome>) {
         let Some(c) = self.combat.take() else { return };
         let lb = self.leaderboard(g);
         let my_pid = self.my_hero(g).map_or(0, |h| h.int("PLAYER_ID"));
@@ -412,17 +450,20 @@ impl BgTracker {
             (Some(b), Some(n)) => b - n,
             _ => 0,
         };
-        let (result, damage) = if lost > 0 {
-            (Outcome::Loss, lost)
-        } else if dealt > 0 {
-            (Outcome::Win, dealt)
-        } else {
-            (Outcome::Tie, 0)
+        let (result, damage) = match forced {
+            // Défaite fatale : les PV restants (le journal ne les a pas encore retirés)
+            Some(Outcome::Loss) => (Outcome::Loss, lost.max(c.hp_before.get(&my_pid).copied().unwrap_or(0))),
+            Some(Outcome::Win) => (Outcome::Win, dealt.max(0)),
+            _ if lost > 0 => (Outcome::Loss, lost),
+            _ if dealt > 0 => (Outcome::Win, dealt),
+            _ => (Outcome::Tie, 0),
         };
         let o = CombatOutcome { turn: c.turn, result, damage, opponent_id: c.opponent_id };
         self.history.push(o.clone());
         self.events.push(BgEvent::CombatEnd(o.clone()));
         if let Some(mut r) = self.record.take() {
+            r.attacks = c.attacks;
+            r.discovers.extend(std::mem::take(&mut self.discovers_done));
             r.outcome = Some(o);
             r.opponent = lb.get(&c.opponent_id).map(|h| h.card_id.clone());
             self.events.push(BgEvent::TurnRecorded(Box::new(r)));
@@ -496,6 +537,10 @@ impl BgTracker {
             next_opponent: next,
             history: self.history.clone(),
             place: self.place,
+            // Le choix du héros n'a d'intérêt qu'avant le premier tour
+            hero_choice: self.hero_choice.clone().filter(|h| h.chosen.is_none()),
+            discover: self.discover.clone(),
+            duo: g.game_type.contains("DUO"),
         }
     }
 }
@@ -545,6 +590,59 @@ impl Listener for BgTracker {
         self.start(g);
     }
 
+    fn on_choices(&mut self, g: &Game, c: &Choice) {
+        // Le jeu imprime parfois deux fois le même choix ; on ne garde que ceux du joueur local.
+        let me = g.local_pid.and_then(|p| g.player_names.get(&p));
+        if c.options.is_empty() || me.is_some_and(|n| !c.player.is_empty() && n != &c.player) {
+            return;
+        }
+        let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
+        if c.kind == "MULLIGAN" {
+            if self.hero_choice.as_ref().is_some_and(|h| h.id == c.id && h.options.len() == c.options.len()) {
+                return;
+            }
+            let options = c.options.iter().map(|id| HeroOption { card_id: id.clone(), name: db.name(id), art: db.art(id) }).collect();
+            let hc = HeroChoice { id: c.id, options, chosen: None };
+            drop(db);
+            self.events.push(BgEvent::HeroOptions(hc.clone()));
+            self.hero_choice = Some(hc);
+        } else {
+            if self.discover.as_ref().is_some_and(|d| d.id == c.id && d.options == c.options) {
+                return;
+            }
+            let d = Discover {
+                id: c.id,
+                turn: self.turn,
+                source: c.source.clone(),
+                source_name: if c.source.is_empty() || c.source == "GameEntity" { String::new() } else { db.name(&c.source) },
+                names: c.options.iter().map(|id| db.name(id)).collect(),
+                options: c.options.clone(),
+                chosen: None,
+            };
+            drop(db);
+            self.events.push(BgEvent::DiscoverOffered(d.clone()));
+            self.discover = Some(d);
+        }
+        self.state_dirty = true;
+    }
+
+    fn on_chosen(&mut self, _g: &Game, id: u32, cards: &[String]) {
+        let pick = cards.first().cloned();
+        if let Some(h) = self.hero_choice.as_mut().filter(|h| h.id == id && h.chosen.is_none()) {
+            h.chosen = pick;
+            let h = h.clone();
+            self.events.push(BgEvent::HeroChosen(h));
+        } else if let Some(mut d) = self.discover.take().filter(|d| d.id == id) {
+            d.chosen = pick;
+            self.events.push(BgEvent::DiscoverChosen(d.clone()));
+            match self.record.as_mut() {
+                Some(r) => r.discovers.push(d),
+                None => self.discovers_done.push(d),
+            }
+        }
+        self.state_dirty = true;
+    }
+
     fn on_tag(&mut self, g: &Game, id: u32, tag: &str, old: Option<&Val>, new: &Val) {
         if id == g.game_entity_id {
             if tag == "TURN" {
@@ -569,7 +667,9 @@ impl Listener for BgTracker {
                         // Le dernier combat n'a pas de tour suivant pour le clore : on le clôt ici
                         // (le serveur a déjà appliqué les dégâts).
                         if self.combat.is_some() {
-                            self.finish_combat(g);
+                            // PLAYSTATE arrive avant la mise à jour des PV : il fait foi.
+                            let forced = if matches!(new, Val::Str(s) if s == "WON") { Outcome::Win } else { Outcome::Loss };
+                            self.finish_combat_with(g, Some(forced));
                         }
                         self.place = self.my_hero(g).map(|h| h.int("PLAYER_LEADERBOARD_PLACE"));
                         self.phase = "over";
@@ -612,6 +712,12 @@ impl Listener for BgTracker {
     fn on_block_start(&mut self, g: &Game, bt: &str, e: Option<u32>, target: Option<u32>) {
         if bt == "PLAY" && self.phase == "shop" {
             self.record_action(g, e, target);
+        }
+        if bt == "ATTACK" {
+            if let Some(c) = self.combat.as_mut().filter(|c| c.snapshot_taken) {
+                let id = |x: Option<u32>| x.and_then(|i| g.get(i)).map_or(String::new(), |e| e.card_id.clone());
+                c.attacks.push([id(e), id(target)]);
+            }
         }
         if self.combat.as_ref().is_some_and(|c| c.hero_ready && !c.snapshot_taken) {
             self.snapshot_combat(g);

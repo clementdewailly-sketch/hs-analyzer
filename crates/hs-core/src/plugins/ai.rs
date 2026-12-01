@@ -1,0 +1,175 @@
+//! Branche l'IA locale sur la partie : elle apprend de chaque combat, compare les plans
+//! conseillés à ce que le joueur a fait, retient les héros et publie son résumé.
+
+use serde_json::json;
+
+use super::{Ctx, Plugin};
+use crate::ai::brain::GameStat;
+use crate::ai::SharedBrain;
+use crate::bg::{BgEvent, CombatSnapshot, MinionView, Outcome};
+use crate::sim::engine::RACES;
+use crate::sim::SimSummary;
+
+const NAME: &str = "ai";
+
+pub struct Ai {
+    brain: SharedBrain,
+    pending: Option<(Box<CombatSnapshot>, SimSummary, (usize, usize, usize), Vec<(String, String)>)>,
+    since_save: u32,
+}
+
+impl Ai {
+    pub fn new(brain: SharedBrain) -> Self {
+        Ai { brain, pending: None, since_save: 0 }
+    }
+
+    fn publish(&self, ctx: &mut Ctx) {
+        let summary = self.brain.lock().unwrap_or_else(|e| e.into_inner()).summary();
+        ctx.advise(NAME, "ia", "Le Tavernier".into(), String::new(), "info", summary);
+    }
+
+    fn save(&mut self) {
+        self.brain.lock().unwrap_or_else(|e| e.into_inner()).save();
+        self.since_save = 0;
+    }
+}
+
+/// Effets non simulés d'un combat : (chez moi, chez l'adversaire, pouvoirs/bibelots) et leurs noms.
+fn unmodeled(snap: &CombatSnapshot, ctx: &Ctx) -> ((usize, usize, usize), Vec<(String, String)>) {
+    let mut names: Vec<(String, String)> = Vec::new();
+    let mut count = |b: &[MinionView]| {
+        let mut n = 0;
+        for m in b.iter().filter(|m| !m.special.is_empty() && !ctx.fx.is_modeled(&m.card_id)) {
+            n += 1;
+            if !names.iter().any(|(id, _)| id == &m.card_id) {
+                names.push((m.card_id.clone(), m.name.clone()));
+            }
+        }
+        n
+    };
+    let (mine, theirs) = (count(&snap.my_board), count(&snap.opp_board));
+    let mut powers = 0;
+    for p in snap.hero_powers.iter().flatten() {
+        if ctx.fx.hero_power_modeled(&p.card_id).is_none() {
+            powers += 1;
+            names.push((p.card_id.clone(), p.name.clone()));
+        }
+    }
+    for t in snap.trinkets.iter().flatten() {
+        if crate::sim::defaults::COMBAT_TRINKETS.contains(&t.card_id.as_str()) {
+            powers += 1;
+            names.push((t.card_id.clone(), t.name.clone()));
+        }
+    }
+    ((mine, theirs, powers), names)
+}
+
+fn main_race(board: &[MinionView]) -> String {
+    RACES[..11]
+        .iter()
+        .map(|r| (r, board.iter().filter(|m| m.races.iter().any(|x| x == r)).count()))
+        .filter(|(_, n)| *n >= 3)
+        .max_by_key(|(_, n)| *n)
+        .map_or(String::new(), |(r, _)| r.to_string())
+}
+
+impl Plugin for Ai {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+    fn title(&self) -> &'static str {
+        "IA locale"
+    }
+
+    fn on_event(&mut self, ev: &BgEvent, ctx: &mut Ctx) {
+        match ev {
+            BgEvent::GameStart => {
+                self.pending = None;
+                self.publish(ctx);
+            }
+            BgEvent::HeroOptions(h) => {
+                let brain = self.brain.lock().unwrap_or_else(|e| e.into_inner());
+                let stats: Vec<_> = h
+                    .options
+                    .iter()
+                    .map(|o| {
+                        let r = brain.hero_record(&o.card_id);
+                        json!({ "card_id": o.card_id, "avg_place": r.map(|x| x.0), "games": r.map_or(0, |x| x.1) })
+                    })
+                    .collect();
+                drop(brain);
+                ctx.advise(NAME, "heroes", "Tes résultats avec ces héros".into(), String::new(), "info", json!({ "kind": "heroes", "stats": stats }));
+            }
+            BgEvent::HeroChosen(_) => ctx.clear(NAME, "heroes"),
+            // Le simulateur est passé juste avant : on lit sa prédiction.
+            BgEvent::CombatStart(snap) if ctx.live => {
+                let Some(pred) = ctx.get("combat_sim", "combat").and_then(|a| serde_json::from_value::<SimSummary>(a.data["sim"].clone()).ok()) else {
+                    return;
+                };
+                let (counts, names) = unmodeled(snap, ctx);
+                let adjusted = self.brain.lock().unwrap_or_else(|e| e.into_inner()).predict(&pred, snap, counts);
+                if let (Some(p), Some(a)) = (adjusted, ctx.get_mut("combat_sim", "combat")) {
+                    a.data["ai"] = json!({ "win": p[0], "tie": p[1], "loss": p[2] });
+                }
+                self.pending = Some((snap.clone(), pred, counts, names));
+            }
+            BgEvent::CombatEnd(o) => {
+                let Some((snap, pred, counts, names)) = self.pending.take() else { return };
+                self.brain.lock().unwrap_or_else(|e| e.into_inner()).observe_combat(&pred, &snap, o, counts, &names);
+                self.since_save += 1;
+                if self.since_save >= 10 {
+                    self.save();
+                }
+                self.publish(ctx);
+            }
+            BgEvent::TurnRecorded(r) => {
+                // Le plan conseillé pour ce tour a-t-il été suivi ?
+                let Some(rec) = ctx.get("tavern", "plan").map(|a| a.data["rec"].clone()).filter(|rec| rec["turn"] == r.turn) else { return };
+                let steps = rec["best"]["steps"].as_array().cloned().unwrap_or_default();
+                let base = |id: &str| id.trim_end_matches("_G").to_string();
+                let bought: Vec<String> = r.actions.iter().filter(|a| a.kind == "buy").map(|a| base(&a.card_id)).collect();
+                let upgraded = r.actions.iter().any(|a| a.kind == "upgrade");
+                let advised_buys: Vec<String> = steps.iter().filter(|s| s["kind"] == "buy").filter_map(|s| s["card_id"].as_str().map(base)).collect();
+                let advised_up = steps.iter().any(|s| s["kind"] == "upgrade");
+                let followed = advised_up == upgraded && advised_buys.iter().all(|b| bought.contains(b));
+                let micros = rec["micros"].as_u64().unwrap_or(0);
+                let mut brain = self.brain.lock().unwrap_or_else(|e| e.into_inner());
+                brain.observe_plan(followed, r.outcome.as_ref().map(|o| &o.result));
+                if micros > 1_500_000 {
+                    brain.issue(
+                        "lenteur",
+                        "lenteur:plan",
+                        2,
+                        "Plan du tour lent à calculer".into(),
+                        format!("Le plan du tour {} a pris {} ms (objectif : moins d'une seconde).", r.turn, micros / 1000),
+                        json!({ "turn": r.turn, "micros": micros }),
+                    );
+                }
+                if r.board.len() > 7 {
+                    brain.issue("donnees", "donnees:board8", 3, "Board de plus de 7 serviteurs lu".into(),
+                        format!("Au tour {}, {} serviteurs lus sur le board : erreur de lecture du journal.", r.turn, r.board.len()), json!(r.board));
+                }
+            }
+            BgEvent::GameEnd { place } => {
+                let st = ctx.tracker.state(ctx.game);
+                let count = |o: Outcome| st.history.iter().filter(|h| h.result == o).count() as u32;
+                let g = GameStat {
+                    ts: super::now_ms(),
+                    hero: st.me.as_ref().map_or(String::new(), |h| h.card_id.clone()),
+                    hero_name: st.me.as_ref().map_or(String::new(), |h| h.name.clone()),
+                    place: place.unwrap_or(0),
+                    duo: st.duo,
+                    turns: st.turn,
+                    wins: count(Outcome::Win),
+                    ties: count(Outcome::Tie),
+                    losses: count(Outcome::Loss),
+                    main_race: main_race(&st.board),
+                };
+                self.brain.lock().unwrap_or_else(|e| e.into_inner()).observe_game(g);
+                self.save();
+                self.publish(ctx);
+            }
+            _ => {}
+        }
+    }
+}

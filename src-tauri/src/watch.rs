@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use hs_core::ai::SharedBrain;
 use hs_core::engine::Engine;
 use hs_core::logfiles::{ensure_log_config, ensure_no_log_size_limit, find_install, find_power_log, log_config_path, Tail};
 use tauri::{AppHandle, Emitter};
@@ -16,20 +17,26 @@ const IDLE_AFTER: Duration = Duration::from_millis(150);
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 const LOOK_FOR_LOG_EVERY: Duration = Duration::from_secs(2);
 
-pub fn spawn(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings>>) {
+pub fn spawn(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings>>, brain: SharedBrain, ia_dir: PathBuf) {
     // Un panic ne doit jamais arrêter la surveillance : il est journalisé et la boucle repart.
-    std::panic::set_hook(Box::new(|info| {
+    std::panic::set_hook(Box::new(move |info| {
         let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_default();
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
         log::error!("Erreur interne : {msg} ({at})");
+        // L'IA reprend ces erreurs dans son rapport.
+        let _ = std::fs::create_dir_all(&ia_dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ia_dir.join("erreurs.log")) {
+            use std::io::Write;
+            let _ = writeln!(f, "{} {msg} ({at})", hs_core::plugins::now_ms());
+        }
     }));
     std::thread::Builder::new()
         .name("log-watcher".into())
         .spawn(move || loop {
-            let (a, e, s) = (app.clone(), engine.clone(), settings.clone());
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(a, e, s)));
+            let (a, e, s, b) = (app.clone(), engine.clone(), settings.clone(), brain.clone());
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(a, e, s, b)));
             if r.is_err() {
                 log::error!("La surveillance du log a planté : redémarrage dans 1 s");
                 engine.lock().unwrap_or_else(|e| e.into_inner()).set_status("Erreur interne, reprise de la lecture…");
@@ -47,7 +54,7 @@ fn status(engine: &Mutex<Engine>, s: String) {
     }
 }
 
-fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings>>) {
+fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings>>, brain: SharedBrain) {
     // Le jeu n'écrit le Power.log que si log.config le demande.
     match log_config_path().map(|p| (ensure_log_config(&p), p)) {
         Some((Ok(true), p)) => {
@@ -77,6 +84,8 @@ fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings
             let dirs: Vec<PathBuf> = settings.read().unwrap_or_else(|e| e.into_inner()).install_dirs();
             match find_power_log(&dirs) {
                 Some(path) if tail.as_ref().is_none_or(|t| t.path != path) => {
+                    // Cette session est apprise en direct : le rejeu de fond la laissera de côté.
+                    brain.lock().unwrap_or_else(|e| e.into_inner()).processed_logs.insert(path.display().to_string());
                     tail = open_and_catch_up(&engine, path);
                 }
                 None if tail.is_none() => {

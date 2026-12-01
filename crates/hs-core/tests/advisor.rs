@@ -22,6 +22,7 @@ fn view(fx: &Effects, id: &str, atk: i32, hp: i32) -> MinionView {
         venomous: false,
         reborn: false,
         stealth: false,
+        resilient: false,
         windfury: 0,
         races: vec![],
         special: vec![],

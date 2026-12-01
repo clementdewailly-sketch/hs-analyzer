@@ -66,6 +66,7 @@
     <svg class="sign" aria-hidden="true"><use href="#i-tankard"/></svg>
     <h2 id="idle-title">La taverne est calme</h2>
     <p id="idle-text">Lance une partie de Battlegrounds : l'analyse démarre dès le choix du héros.</p>
+    <p class="idle-ai" id="idle-ai"></p>
   </section>
 
   <aside id="lobby" class="lobby" hidden>
@@ -90,6 +91,12 @@
   </section>
 
   <aside id="side" class="side" hidden>
+    <section class="card plan" id="card-heroes">
+      <h2>Héros proposés</h2>
+      <ul class="heroes-pick" id="heroes-pick"></ul>
+      <p class="hint">Ta place moyenne avec chaque héros, d'après tes parties enregistrées.</p>
+    </section>
+
     <section class="card plan" id="card-plan" aria-live="polite">
       <h2 id="plan-title">Plan du tour</h2>
       <ol class="steps" id="plan-steps"></ol>
@@ -101,6 +108,7 @@
       <h2 id="fight-label">Dernier combat</h2>
       <p class="card-title" id="fight-title"></p>
       <div class="scale" id="fight-scale" role="img"></div>
+      <p class="hint" id="fight-ai"></p>
       <p class="outcome" id="fight-result"></p>
       <p class="card-text" id="fight-text"></p>
     </section>
@@ -128,6 +136,13 @@
       <h2>Combats de la partie</h2>
       <div class="history" id="history"></div>
       <p class="hint" id="accuracy"></p>
+    </section>
+
+    <section class="card" id="card-ai">
+      <h2>Le Tavernier <span class="hint">IA locale</span></h2>
+      <p class="card-text" id="ai-status"></p>
+      <ul class="issues" id="ai-issues"></ul>
+      <p class="hint" id="ai-report"></p>
     </section>
 
     <div id="notes"></div>

@@ -35,6 +35,7 @@ pub enum Fx {
     UltravioletAscendant,
     HeroicBroodmother,
     StitchedSalvager,
+    FireforgedEvoker,
     // --- Ralliement
     GlimGuardian,
     TuskedCamper,
@@ -91,6 +92,12 @@ pub enum Fx {
     Nadina,
     Plaguerunner,
     SanguineChampion,
+    Manasaber,
+    AutoAssembler,
+    UnderrotInfestor,
+    Ucha,
+    ThreeLilQuilboar,
+    LandUpheaver,
     // --- Invocations, dégâts, stats
     BananaSlamma,
     LurkingLeviathan,
@@ -109,6 +116,14 @@ const TABLE: &[(&str, Fx)] = &[
     // Niveau 1
     ("BG25_013", RotHideGnoll),
     ("BG28_300", HarmlessBonehead),
+    // Saison 15 (patch 37.2)
+    ("BG26_800", Manasaber),
+    ("BG32_172", AutoAssembler),
+    ("BG37_051", UnderrotInfestor),
+    ("BG37_330", Ucha),
+    ("BG26_867", ThreeLilQuilboar),
+    ("BG37_014", LandUpheaver),
+    ("BG32_822", FireforgedEvoker),
     ("BG29_611", CordPuller),
     ("BG29_888", GlimGuardian),
     ("BG31_803", BuzzingVermin),
@@ -300,6 +315,18 @@ const TABLE: &[(&str, Fx)] = &[
 /// Serviteurs du pool sans effet de combat (effets de taverne, de main, de coéquipier, ou
 /// simples mots-clés déjà gérés par le moteur).
 const NO_COMBAT_EFFECT: &[&str] = &[
+    // Saison 15 (37.2) : missions, « Activer », cris de guerre, fin de tour, cartes données en main
+    "BG28_590", "BG37_238", "BG37_400", "BG_CFM_315", "BG26_159", "BG30_103", "BG35_432", "BG37_001",
+    "BG37_005", "BG37_009", "BG37_031", "BG37_041", "BG37_314", "BG37_325", "BG_TTN_401", "BG25_032",
+    "BG26_160", "BG31_300", "BG37_008", "BG37_015", "BG37_037", "BG37_180", "BG37_232", "BG37_322",
+    "BG37_326", "BG37_512", "BG37_521", "BG37_862", "BG37_863", "BG37_870", "BG37_887", "BG23_016",
+    "BG29_503", "BG32_332", "BG32_891", "BG33_809", "BG35_143", "BG35_433", "BG37_007", "BG37_012",
+    "BG37_016", "BG37_038", "BG37_110", "BG37_231", "BG37_304", "BG37_312", "BG37_327", "BG37_864",
+    "BG37_871", "BG37_886", "BG24_003", "BG26_148", "BG28_595", "BG31_301", "BG32_892", "BG33_888",
+    "BG34_175", "BG34_694", "BG35_152", "BG37_006", "BG37_013", "BG37_022", "BG37_023", "BG37_033",
+    "BG37_034", "BG37_035", "BG37_052", "BG37_318", "BG37_323", "BG37_324", "BG37_514", "BG37_883",
+    "BGS_121", "BG31_871", "BG33_826", "BG33_893", "BG35_431", "BG37_011", "BG37_173", "BG37_178",
+    "BG37_328", "BG37_888",
     "BG20_100", "BG22_202", "BG22_403", "BG23_000", "BG23_002", "BG23_009", "BG23_357", "BG24_018",
     "BG24_715", "BG25_001", "BG25_011", "BG25_034", "BG26_135", "BG26_146", "BG26_147", "BG26_152",
     "BG26_505", "BG26_524", "BG26_525", "BG26_814", "BG26_ICC_901", "BG27_000", "BG27_514", "BG28_303",
@@ -341,6 +368,7 @@ const F_STEALTH: u32 = 512;
 const F_MEGA_WF: u32 = 1024;
 /// Serviteur exclusif au mode Duo (absent du pool en solo)
 pub const F_DUO: u32 = 2048;
+const F_RESILIENT: u32 = 4096;
 
 pub struct Effects {
     protos: HashMap<String, Minion>,
@@ -493,6 +521,7 @@ impl Effects {
             m.venomous = c.flags & F_VENOM != 0;
             m.poisonous = c.flags & F_POISON != 0;
             m.stealth = c.flags & F_STEALTH != 0;
+            m.resilient = c.flags & F_RESILIENT != 0;
             m.windfury = if c.flags & F_MEGA_WF != 0 {
                 4
             } else if c.flags & F_WINDFURY != 0 {
@@ -552,6 +581,12 @@ fn is_deathrattle(fx: Fx) -> bool {
             | Plaguerunner
             | SanguineChampion
             | StitchedSalvager
+            | Manasaber
+            | AutoAssembler
+            | UnderrotInfestor
+            | Ucha
+            | ThreeLilQuilboar
+            | LandUpheaver
             | RavagingScorpid
     )
 }
@@ -709,6 +744,7 @@ pub fn start_of_combat(c: &mut Combat, first: usize) {
                     }
                 }
                 Hopebringer => buff_all(c, side, |_| true, v(&m, 0, 4), v(&m, 1, 3)),
+                FireforgedEvoker => buff_all(c, side, |x| x.is_race("DRAGON"), v(&m, 0, 2 * m.g()), v(&m, 1, 2 * m.g())),
                 UltravioletAscendant => {
                     buff_all(c, side, |x| x.is_race("ELEMENTAL") && x.uid != uid, v(&m, 0, 1), v(&m, 1, 1))
                 }
@@ -972,6 +1008,29 @@ pub fn deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool 
     let g = m.g();
     match m.fx {
         HarmlessBonehead => summon_n(c, side, pos, "BG_ICC_026t", 1, 1, 2 * g),
+        Manasaber => {
+            for i in 0..2 * g {
+                let mut t = c.fx.token("BG26_800t", 0, 1);
+                t.taunt = true;
+                c.summon(side, t, pos + i as usize);
+            }
+        }
+        AutoAssembler => {
+            let t = c.fx.make(if m.golden { "BG_TTN_401_G" } else { "BG_TTN_401" });
+            c.summon(side, t, pos);
+        }
+        UnderrotInfestor => summon_n(c, side, pos, "BG37_051t", m.atk.max(1), 1, 2 * g),
+        Ucha => summon_n(c, side, pos, "BG37_330t", v(m, 0, 2 * g), v(m, 1, 2 * g), 1),
+        ThreeLilQuilboar => {
+            for u in c.alive_where(side, |x| x.is_race("QUILBOAR")) {
+                c.play_gems(side, u, 3 * g);
+            }
+        }
+        LandUpheaver => {
+            for _ in 0..g {
+                buff_all(c, side, |x| x.is_race("ELEMENTAL"), v(m, 0, 2), v(m, 1, 2));
+            }
+        }
         CadaverCaretaker => summon_n(c, side, pos, "BG_ICC_026t", 1, 1, 3 * g),
         CordPuller => {
             let id = if m.golden { "TB_BaconUps_032t" } else { "BG_BOT_312t" };

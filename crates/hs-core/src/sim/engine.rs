@@ -18,7 +18,7 @@ use std::sync::Arc;
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::effects::{self, Effects, Fx};
 
@@ -54,6 +54,8 @@ pub struct Minion {
     /// Attaques par tour d'attaque (1, 2 = Furie des vents, 4 = Méga-furie)
     pub windfury: u8,
     pub stealth: bool,
+    /// Résistant : ne subit que la moitié des dégâts (arrondie au-dessus) quand il est attaqué
+    pub resilient: bool,
     pub cleave: bool,
     /// Possède un effet de Ralliement (déclenché quand il attaque)
     pub rally: bool,
@@ -461,7 +463,8 @@ impl<'a> Combat<'a> {
             }
         }
         for v in victims {
-            self.damage(Some((side, a)), enemy, v, atk);
+            let resilient = v == t && self.get(enemy, v).is_some_and(|m| m.resilient);
+            self.damage(Some((side, a)), enemy, v, if resilient { (atk + 1) / 2 } else { atk });
         }
         self.damage(Some((enemy, t)), side, a, def_atk);
         let killed = self.get(enemy, t).is_some_and(|m| m.hp <= 0);
@@ -548,7 +551,7 @@ impl<'a> Combat<'a> {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SimSummary {
     pub runs: u32,
     pub win: f64,

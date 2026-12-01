@@ -83,6 +83,7 @@ function render(p) {
 
   const s = p.state;
   show($("idle"), !s);
+  renderAi(p.ai, !s);
   for (const id of ["lobby", "stage", "side"]) show($(id), !!s);
   if (!s) {
     setHTML($("facts"), "");
@@ -105,6 +106,7 @@ function render(p) {
   renderLobby(s);
   renderStage(s, adv, fight, fighting);
   $("side").dataset.phase = s.phase;
+  renderHeroes(s, find("ai", "heroes"));
   renderPlan(s, adv);
   renderFight(s, fight, fighting);
   renderNext(s, find("combat_sim", "preview"));
@@ -114,15 +116,17 @@ function render(p) {
 
   // Conseils des futurs plugins
   setHTML($("notes"), adv
-    .filter((a) => a.plugin !== "tavern" && a.plugin !== "combat_sim")
+    .filter((a) => !["tavern", "combat_sim", "ai"].includes(a.plugin))
     .map((a) => `<div class="note ${esc(a.level)}"><h3>${esc(a.title)}</h3><p>${esc(a.text)}</p></div>`).join(""));
 }
 
 function renderFacts(s) {
-  const turn = s.phase === "over" ? "" : `<span class="fact">Tour <b>${s.turn}</b></span>`;
-  setHTML($("facts"), `<span class="phase">${PHASE[s.phase] || ""}</span>${turn}
+  const picking = !!s.hero_choice;
+  const turn = s.phase === "over" || picking ? "" : `<span class="fact">Tour <b>${s.turn}</b></span>`;
+  setHTML($("facts"), `<span class="phase">${picking ? "Choix du héros" : PHASE[s.phase] || ""}</span>${turn}
     <span class="fact" title="Niveau de taverne">${icon("i-star", "star")}<b>${s.tier || "–"}</b></span>
-    <span class="fact" title="Pièces d'or">${icon("i-coin", "coin")}<b>${s.gold}</b></span>`);
+    <span class="fact" title="Pièces d'or">${icon("i-coin", "coin")}<b>${s.gold}</b></span>
+    ${s.duo ? `<span class="phase duo" title="Les conseils sont calculés comme en solo pour l'instant">Mode Duo, conseils approximatifs</span>` : ""}`);
 }
 
 function renderLobby(s) {
@@ -152,7 +156,7 @@ function renderStage(s, adv, fight, fighting) {
     topTitle = "Taverne de Bob";
     topPills = [
       tav.upgrade_cost > 0 ? pill(`${icon("i-up", "star")}Niveau ${s.tier + 1} <b>${tav.upgrade_cost}</b>${icon("i-coin", "coin")}`, "", "Coût du niveau suivant")
-        : pill(`${icon("i-star", "star")}Niveau maximum`),
+        : s.tier >= 6 ? pill(`${icon("i-star", "star")}Niveau maximum`) : "",
       pill(`${icon("i-reroll")}Relance <b>${tav.reroll_cost}</b>${icon("i-coin", "coin")}`),
       tav.frozen ? pill(`${icon("i-snow")}Gelée`, "frost") : "",
     ].join("");
@@ -209,7 +213,7 @@ const STEP = {
 };
 
 function renderPlan(s, adv) {
-  const on = s.phase === "shop" && !!s.tavern;
+  const on = s.phase === "shop" && !!s.tavern && !s.hero_choice && s.turn >= 1;
   show($("card-plan"), on);
   if (!on) return;
   const plan = adv.find((a) => a.plugin === "tavern" && a.key === "plan");
@@ -250,7 +254,10 @@ function renderFight(s, fight, fighting) {
   if (!fight) return;
   $("fight-label").textContent = fighting ? "Combat en cours" : "Dernier combat";
   $("fight-title").textContent = fight.title;
-  scale($("fight-scale"), fight.data.sim);
+  // Estimation corrigée par l'IA quand elle fait mieux que le simulateur seul
+  const ai = fight.data.ai;
+  scale($("fight-scale"), ai || fight.data.sim);
+  $("fight-ai").textContent = ai ? `Corrigé par l'IA locale. Simulateur seul : victoire ${pct(fight.data.sim.win)} %, égalité ${pct(fight.data.sim.tie)} %, défaite ${pct(fight.data.sim.loss)} %.` : "";
   const res = fight.data.result;
   const el = $("fight-result");
   if (fighting || !res) {
@@ -312,6 +319,44 @@ function renderHistory(s, accuracy, fighting) {
   show($("card-history"), h.length > 0);
   setHTML($("history"), h.map((x) => `<span class="chip ${x.result}" title="Tour ${x.turn} : ${RES_LABEL[x.result].toLowerCase()}${x.damage ? `, ${x.damage} dégâts` : ""}">${RES_SHORT[x.result]}${x.damage ? `<small>${x.damage}</small>` : ""}</span>`).join(""));
   $("accuracy").textContent = accuracy && !fighting ? accuracy.text : "";
+}
+
+function renderHeroes(s, adv) {
+  const hc = s.hero_choice;
+  show($("card-heroes"), !!hc);
+  if (!hc) return;
+  const stats = (adv && adv.data.stats) || [];
+  setHTML($("heroes-pick"), hc.options.map((o) => {
+    const st = stats.find((x) => x.card_id === o.card_id);
+    const rec = st && st.games > 0
+      ? `<b>${fr(st.avg_place)}</b><small>place moyenne, ${st.games} partie${st.games > 1 ? "s" : ""}</small>`
+      : `<small>Pas encore joué</small>`;
+    return `<li><i style="background-image:url('${esc(o.art)}')"></i><span>${esc(o.name)}</span><span class="rec">${rec}</span></li>`;
+  }).join(""));
+}
+
+const SEVERITY = { 1: "info", 2: "à surveiller", 3: "probable bug" };
+
+function renderAi(ai, idle) {
+  if (!ai) {
+    show($("card-ai"), false);
+    $("idle-ai").textContent = "";
+    return;
+  }
+  const learned = `Appris de ${num(ai.combats)} combat${ai.combats > 1 ? "s" : ""} et ${ai.games} partie${ai.games > 1 ? "s" : ""}.`;
+  const acc = ai.accuracy != null ? ` Le simulateur a vu juste dans ${pct(ai.accuracy)} % des combats.` : "";
+  const net = ai.net_active
+    ? " Son réseau de neurones corrige désormais les estimations."
+    : ai.samples < ai.min_samples
+      ? ` Réseau de neurones en apprentissage (${ai.samples} / ${ai.min_samples} combats).`
+      : " Son réseau de neurones ne fait pas encore mieux que le simulateur : il continue d'apprendre.";
+  $("idle-ai").textContent = `Le Tavernier, l'IA locale : ${learned}${acc}`;
+  show($("card-ai"), !idle);
+  $("ai-status").textContent = learned + acc + net;
+  setHTML($("ai-issues"), (ai.issues || []).map((i) =>
+    `<li class="sev${i.severity}"><b>${esc(i.title)}</b>${i.count > 1 ? ` <small>×${i.count}</small>` : ""}<small class="sev">${SEVERITY[i.severity] || ""}</small><span>${esc(i.detail)}</span></li>`).join(""));
+  const more = ai.issue_count > (ai.issues || []).length ? `${ai.issue_count} problèmes au total. ` : "";
+  $("ai-report").textContent = ai.report ? `${more}Rapport complet : ${ai.report}` : "";
 }
 
 // --- Réglages -----------------------------------------------------------------------

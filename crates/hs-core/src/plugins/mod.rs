@@ -13,6 +13,7 @@ use crate::bg::{BgEvent, BgTracker};
 use crate::powerlog::Game;
 use crate::sim::Effects;
 
+pub mod ai;
 pub mod combat_sim;
 pub mod recorder;
 pub mod tavern;
@@ -60,6 +61,14 @@ impl Ctx<'_> {
     }
     pub fn clear(&mut self, plugin: &'static str, key: &'static str) {
         self.advice.remove(&(plugin, key));
+    }
+    /// Conseil publié par un plugin (lecture).
+    pub fn get(&self, plugin: &'static str, key: &'static str) -> Option<&Advice> {
+        self.advice.get(&(plugin, key))
+    }
+    /// Conseil publié par un plugin (pour l'enrichir).
+    pub fn get_mut(&mut self, plugin: &'static str, key: &'static str) -> Option<&mut Advice> {
+        self.advice.get_mut(&(plugin, key))
     }
 }
 

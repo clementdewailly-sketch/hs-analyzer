@@ -285,6 +285,28 @@ main {
 .plan-odds span { color: var(--ash); font-size: 14px; }
 .plan .pending { color: var(--ash); font-weight: 400; font-size: 14px; font-family: var(--text); }
 
+/* Héros proposés */
+.heroes-pick { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
+.heroes-pick li { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.heroes-pick i { width: 40px; height: 40px; border-radius: 50%; background: #120c0b center / cover; box-shadow: 0 0 0 2px var(--brass-dim); }
+.heroes-pick span { font-weight: 600; }
+.heroes-pick .rec { text-align: right; line-height: 1.1; }
+.heroes-pick .rec b { font: 750 20px var(--display); color: var(--brass); display: block; }
+.heroes-pick .rec small { color: var(--ash); font-size: 12px; font-weight: 400; }
+
+/* Le Tavernier (IA locale) */
+#card-ai h2 .hint { font: 400 13px var(--text); margin-left: 6px; }
+.issues { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.issues li { padding-left: 10px; box-shadow: inset 3px 0 0 var(--tie); font-size: 13.5px; line-height: 1.35; }
+.issues li.sev2 { box-shadow: inset 3px 0 0 var(--atk); }
+.issues li.sev3 { box-shadow: inset 3px 0 0 var(--loss); }
+.issues li b { font-weight: 650; }
+.issues li small { color: var(--ash); margin-left: 6px; }
+.issues li small.sev { float: right; }
+.issues li span { display: block; color: var(--ash); margin-top: 2px; }
+.idle-ai { margin-top: 18px !important; font-size: 14px !important; }
+.phase.duo { color: var(--frost); box-shadow: inset 0 0 0 1px rgba(159,220,255,.45); font-size: 13px; font-family: var(--text); }
+
 /* Barre victoire / égalité / défaite */
 .scale { display: flex; height: 40px; border-radius: 8px; overflow: hidden; background: var(--night); }
 .scale:empty { display: none; }

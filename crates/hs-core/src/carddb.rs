@@ -103,7 +103,7 @@ impl CardDb {
 
     /// Serviteurs BG pour le simulateur (stats imprimées, races, mots-clés).
     pub fn sim_cards(&self) -> impl Iterator<Item = (String, crate::sim::effects::CardBase)> + '_ {
-        const KW: [&str; 11] = ["TAUNT", "DIVINE_SHIELD", "REBORN", "VENOMOUS", "POISONOUS", "WINDFURY", "DEATHRATTLE", "BACON_RALLY", "", "STEALTH", "MEGA_WINDFURY"];
+        const KW: [&str; 13] = ["TAUNT", "DIVINE_SHIELD", "REBORN", "VENOMOUS", "POISONOUS", "WINDFURY", "DEATHRATTLE", "BACON_RALLY", "", "STEALTH", "MEGA_WINDFURY", "", "KEYWORD_RESILIENT"];
         self.cards
             .values()
             .filter(|c| c.kind == "MINION" && (c.id.starts_with("BG") || c.id.starts_with("TB_Bacon")))

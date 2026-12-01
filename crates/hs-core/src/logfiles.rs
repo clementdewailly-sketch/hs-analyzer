@@ -87,6 +87,26 @@ pub fn find_power_log(dirs: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Dossier d'installation qui contient un dossier Logs (pour savoir si Hearthstone est là).
+/// Tous les Power.log présents (anciennes sessions comprises), du plus ancien au plus récent.
+pub fn all_power_logs(dirs: &[PathBuf]) -> Vec<(PathBuf, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let logs = d.join("Logs");
+        let Ok(rd) = std::fs::read_dir(&logs) else { continue };
+        let mut cands = vec![logs.join("Power.log")];
+        cands.extend(rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("Hearthstone_")).map(|e| e.path().join("Power.log")));
+        for p in cands {
+            if let Ok(t) = std::fs::metadata(&p).and_then(|m| m.modified()) {
+                if !out.iter().any(|(q, _)| q == &p) {
+                    out.push((p, t));
+                }
+            }
+        }
+    }
+    out.sort_by_key(|(_, t)| *t);
+    out
+}
+
 pub fn find_install(dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter().find(|d| d.join("Logs").is_dir() || d.join("Hearthstone.exe").is_file()).cloned()
 }

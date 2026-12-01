@@ -21,6 +21,7 @@ pub struct MinionView {
     pub venomous: bool,
     pub reborn: bool,
     pub stealth: bool,
+    pub resilient: bool,
     pub windfury: u8,
     pub races: Vec<String>,
     pub special: Vec<&'static str>,
@@ -45,6 +46,7 @@ impl MinionView {
             reborn: self.reborn,
             windfury: self.windfury,
             stealth: self.stealth,
+            resilient: self.resilient,
             cleave: fx.has_cleave(&self.card_id),
             rally: self.rally,
             races: crate::sim::engine::race_bits(&self.races),
@@ -136,6 +138,11 @@ pub struct BgState {
     pub next_opponent_board: Option<KnownBoard>,
     pub history: Vec<CombatOutcome>,
     pub place: Option<i64>,
+    /// Héros proposés (tant que la partie n'a pas vraiment commencé)
+    pub hero_choice: Option<HeroChoice>,
+    /// Découverte en attente du choix du joueur
+    pub discover: Option<Discover>,
+    pub duo: bool,
 }
 
 /// Taverne de Bob pendant le recrutement.
@@ -178,4 +185,49 @@ pub struct TurnRecord {
     pub hand: Vec<String>,
     pub outcome: Option<CombatOutcome>,
     pub opponent: Option<String>,
+    /// Découvertes du tour (récompenses de triple, marché, dons…)
+    pub discovers: Vec<Discover>,
+    /// Le lobby au début du tour
+    pub lobby: Vec<LobbyEntry>,
+    /// Attaques réelles du combat : [attaquant, cible] (ID de cartes)
+    pub attacks: Vec<[String; 2]>,
+}
+
+/// Une découverte : ce qui était proposé et ce que le joueur a pris.
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct Discover {
+    #[serde(skip)]
+    pub id: u32,
+    pub turn: i64,
+    pub source: String,
+    pub source_name: String,
+    pub options: Vec<String>,
+    pub names: Vec<String>,
+    pub chosen: Option<String>,
+}
+
+/// Les héros proposés en début de partie.
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct HeroChoice {
+    #[serde(skip)]
+    pub id: u32,
+    pub options: Vec<HeroOption>,
+    pub chosen: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct HeroOption {
+    pub card_id: String,
+    pub name: String,
+    pub art: String,
+}
+
+/// Un joueur du lobby à un instant donné.
+#[derive(Clone, Debug, Serialize)]
+pub struct LobbyEntry {
+    pub player_id: i64,
+    pub hero: String,
+    pub hp: i64,
+    pub tier: i64,
+    pub place: i64,
 }

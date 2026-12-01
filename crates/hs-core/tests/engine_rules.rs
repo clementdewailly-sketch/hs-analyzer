@@ -434,3 +434,22 @@ fn fuzz_random_boards_never_panic() {
         assert!((r.win + r.tie + r.loss - 1.0).abs() < 1e-9);
     }
 }
+
+#[test]
+fn resilient_takes_half_damage_when_attacked() {
+    let fx = Effects::new();
+    let mut rng = SmallRng::seed_from_u64(1);
+    // 9 d'attaque sur un Résistant 1/6 : il n'en prend que 5 (moitié arrondie au-dessus) et survit
+    let mut wall = m(1, 6);
+    wall.resilient = true;
+    let me = side(vec![m(9, 20)], 1);
+    let opp = side(vec![wall], 1);
+    let mut c = Combat::new(&me, &opp, &fx, &mut rng, 0);
+    let a = c.boards[0][0].uid;
+    c.attack(0, a, None);
+    assert_eq!(c.boards[1][0].hp, 1);
+    // Quand c'est lui qui attaque, il prend tout
+    let b = c.boards[1][0].uid;
+    c.attack(1, b, None);
+    assert!(c.boards[1].is_empty());
+}

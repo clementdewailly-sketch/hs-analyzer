@@ -1,6 +1,7 @@
 //! Application de bureau : fenêtre, surveillance du log, base de cartes, mises à jour.
 
 mod cards;
+mod learn;
 mod settings;
 mod watch;
 
@@ -89,9 +90,14 @@ pub fn run() {
             let settings = Arc::new(RwLock::new(Settings::load(&settings_path)));
 
             let cards = Arc::new(RwLock::new(CardDb::default()));
+            let data_dir = app.path().app_local_data_dir()?;
+            let ia_dir = data_dir.join("ia");
+            let brain = hs_core::ai::Brain::shared(&ia_dir);
             let mut eng = Engine::new(cards.clone());
             // Chaque partie est enregistrée tour par tour (base des futurs debriefs).
-            eng.set_record_dir(app.path().app_local_data_dir()?.join("parties"));
+            eng.set_record_dir(data_dir.join("parties"));
+            // L'IA locale apprend de chaque combat et surveille l'analyseur.
+            eng.attach_ai(brain.clone());
             let engine = Arc::new(Mutex::new(eng));
             app.manage(AppState { engine: engine.clone(), settings: settings.clone(), settings_path });
 
@@ -106,7 +112,8 @@ pub fn run() {
                 });
             }
 
-            watch::spawn(app.handle().clone(), engine, settings);
+            watch::spawn(app.handle().clone(), engine, settings.clone(), brain.clone(), ia_dir);
+            learn::spawn(cards.clone(), brain, settings);
             log::info!("Analyseur HS {} démarré", app.package_info().version);
             Ok(())
         })

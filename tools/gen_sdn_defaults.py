@@ -23,7 +23,7 @@ for c in bg:
         golden.append(f'    ("{g.id}", "{c.id}"),')
     if c.type == CardType.MINION:
         flags = 0
-        for bit, t in enumerate(("TAUNT", "DIVINE_SHIELD", "REBORN", "VENOMOUS", "POISONOUS", "WINDFURY", "DEATHRATTLE", "BACON_RALLY", "IS_BACON_POOL_MINION", "STEALTH", "MEGA_WINDFURY", "IS_BACON_DUOS_EXCLUSIVE")):
+        for bit, t in enumerate(("TAUNT", "DIVINE_SHIELD", "REBORN", "VENOMOUS", "POISONOUS", "WINDFURY", "DEATHRATTLE", "BACON_RALLY", "IS_BACON_POOL_MINION", "STEALTH", "MEGA_WINDFURY", "IS_BACON_DUOS_EXCLUSIVE", "KEYWORD_RESILIENT")):
             gt = getattr(GameTag, t, None)
             if gt is not None and c.tags.get(gt):
                 flags |= 1 << bit

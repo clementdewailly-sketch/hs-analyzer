@@ -110,6 +110,26 @@ pub trait Listener {
     fn on_tag(&mut self, _g: &Game, _id: u32, _tag: &str, _old: Option<&Val>, _new: &Val) {}
     fn on_block_start(&mut self, _g: &Game, _block_type: &str, _entity: Option<u32>, _target: Option<u32>) {}
     fn on_block_end(&mut self, _g: &Game) {}
+    /// Choix proposé au joueur (héros, découverte…)
+    fn on_choices(&mut self, _g: &Game, _c: &Choice) {}
+    /// Cartes choisies par le joueur pour le choix `id`
+    fn on_chosen(&mut self, _g: &Game, _id: u32, _cards: &[String]) {}
+}
+
+/// Un choix proposé au joueur : MULLIGAN = héros en Battlegrounds, GENERAL = découverte.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    pub id: u32,
+    pub kind: String,
+    pub player: String,
+    /// Carte à l'origine du choix (« GameEntity » pour le choix du héros)
+    pub source: String,
+    pub options: Vec<String>,
+}
+
+/// Valeur `cardId=` d'une description d'entité « [entityName=… cardId=X player=N] ».
+fn card_id_of(desc: &str) -> String {
+    desc.split_once("cardId=").map_or(String::new(), |(_, r)| r.split_whitespace().next().unwrap_or("").trim_end_matches(']').to_string())
 }
 
 #[derive(Default)]
@@ -120,10 +140,16 @@ pub struct Parser {
     current_kind: Option<&'static str>,
     /// Tags d'un SHOW/CHANGE, appliqués comme des TAG_CHANGE en fin de paquet
     pending: Option<Vec<(String, Val)>>,
+    /// Choix en cours de lecture (ses options arrivent ligne par ligne)
+    choice: Option<Choice>,
+    /// Choix envoyé en cours de lecture : (id, cartes choisies)
+    chosen: Option<(u32, Vec<String>)>,
 }
 
 const POWER: &str = "GameState.DebugPrintPower() - ";
 const GAME: &str = "GameState.DebugPrintGame() - ";
+const CHOICES: &str = "GameState.DebugPrintEntityChoices() - ";
+const SEND_CHOICES: &str = "GameState.SendChoices() - ";
 
 impl Parser {
     pub fn new() -> Self {
@@ -131,6 +157,16 @@ impl Parser {
     }
 
     pub fn feed(&mut self, line: &str, l: &mut dyn Listener) {
+        if let Some(i) = line.find(CHOICES) {
+            self.choices(&line[i + CHOICES.len()..], l);
+            return;
+        }
+        if let Some(i) = line.find(SEND_CHOICES) {
+            self.send_choices(&line[i + SEND_CHOICES.len()..], l);
+            return;
+        }
+        // Toute autre ligne termine un choix en cours de lecture.
+        self.end_choices(l);
         if let Some(i) = line.find(POWER) {
             self.power(line[i + POWER.len()..].trim(), l);
         } else if let Some(i) = line.find(GAME) {
@@ -138,10 +174,56 @@ impl Parser {
         }
     }
 
+    fn choices(&mut self, body: &str, l: &mut dyn Listener) {
+        let t = body.trim();
+        if let Some(rest) = t.strip_prefix("id=") {
+            self.end_choices(l);
+            let field = |k: &str| rest.split_whitespace().find_map(|w| w.strip_prefix(k)).unwrap_or("").to_string();
+            self.choice = Some(Choice {
+                id: rest.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0),
+                kind: field("ChoiceType="),
+                player: field("Player="),
+                ..Default::default()
+            });
+        } else if let Some(c) = self.choice.as_mut() {
+            if let Some(src) = t.strip_prefix("Source=") {
+                c.source = if src.starts_with('[') { card_id_of(src) } else { src.to_string() };
+            } else if t.starts_with("Entities[") {
+                c.options.push(card_id_of(t));
+            }
+        }
+    }
+
+    fn send_choices(&mut self, body: &str, l: &mut dyn Listener) {
+        let t = body.trim();
+        if let Some(rest) = t.strip_prefix("id=") {
+            self.end_choices(l);
+            let id = rest.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            self.chosen = Some((id, Vec::new()));
+        } else if let (Some((_, cards)), true) = (self.chosen.as_mut(), t.starts_with("m_chosenEntities[")) {
+            cards.push(card_id_of(t));
+        }
+    }
+
+    fn end_choices(&mut self, l: &mut dyn Listener) {
+        let Some(g) = self.game.as_ref() else {
+            self.choice = None;
+            self.chosen = None;
+            return;
+        };
+        if let Some(c) = self.choice.take() {
+            l.on_choices(g, &c);
+        }
+        if let Some((id, cards)) = self.chosen.take() {
+            l.on_chosen(g, id, &cards);
+        }
+    }
+
     /// À appeler quand le log se calme : publie le paquet en cours. L'entité reste
     /// « courante » : si un lot coupe un paquet en deux, ses lignes tag= suivantes
     /// s'y appliquent encore.
     pub fn flush(&mut self, l: &mut dyn Listener) {
+        self.end_choices(l);
         let keep = self.current;
         self.finish_current(l);
         self.current = keep;

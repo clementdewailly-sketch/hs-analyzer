@@ -4,10 +4,11 @@ use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
 
+use crate::ai::SharedBrain;
 use crate::bg::{BgEvent, BgState, BgTracker};
 use crate::carddb::CardDb;
 use crate::plugins::{self, Advice, AdviceStore, Ctx, Plugin};
-use crate::powerlog::{Game, Listener, Parser, Val};
+use crate::powerlog::{Choice, Game, Listener, Parser, Val};
 use crate::sim::Effects;
 
 /// Aiguille chaque partie vers le tracker de son mode.
@@ -49,6 +50,16 @@ impl Listener for Router {
             t.on_block_end(g)
         }
     }
+    fn on_choices(&mut self, g: &Game, c: &Choice) {
+        if let Some(t) = self.bg.as_mut() {
+            t.on_choices(g, c)
+        }
+    }
+    fn on_chosen(&mut self, g: &Game, id: u32, cards: &[String]) {
+        if let Some(t) = self.bg.as_mut() {
+            t.on_chosen(g, id, cards)
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -59,6 +70,8 @@ pub struct Payload {
     pub game_type: Option<String>,
     pub state: Option<BgState>,
     pub advice: Vec<Advice>,
+    /// Résumé de l'IA locale
+    pub ai: Option<serde_json::Value>,
 }
 
 pub struct Engine {
@@ -70,6 +83,7 @@ pub struct Engine {
     pub status: String,
     dirty: bool,
     record_dir: Option<std::path::PathBuf>,
+    brain: Option<SharedBrain>,
 }
 
 impl Engine {
@@ -83,7 +97,21 @@ impl Engine {
             status: "Démarrage…".into(),
             dirty: true,
             record_dir: None,
+            brain: None,
         }
+    }
+
+    /// Branche l'IA locale (après les autres plugins : elle lit leurs conseils).
+    pub fn attach_ai(&mut self, brain: SharedBrain) {
+        self.plugins.push(Box::new(plugins::ai::Ai::new(brain.clone())));
+        self.brain = Some(brain);
+    }
+
+    /// Moteur d'apprentissage : rejoue d'anciens journaux pour l'IA, sans taverne ni enregistrement.
+    pub fn learner(cards: Arc<RwLock<CardDb>>, brain: SharedBrain) -> Self {
+        let mut e = Engine::new(cards);
+        e.plugins = vec![Box::new(plugins::combat_sim::CombatSim::new(800)), Box::new(plugins::ai::Ai::new(brain))];
+        e
     }
 
     /// Active l'enregistrement des parties dans ce dossier.
@@ -200,6 +228,7 @@ impl Engine {
             game_type: self.router.unsupported.clone(),
             state,
             advice,
+            ai: self.brain.as_ref().map(|b| b.lock().unwrap_or_else(|e| e.into_inner()).summary()),
         }
     }
 
