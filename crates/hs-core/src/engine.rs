@@ -87,8 +87,7 @@ impl Engine {
     /// Met à jour les infos du simulateur issues de la base de cartes.
     pub fn on_cards_loaded(&mut self, db: &CardDb) {
         let mut fx = self.fx.write().unwrap();
-        fx.golden_to_base = db.golden_to_base.clone();
-        fx.base_stats = db.base_stats();
+        fx.load_cards(&db.golden_to_base, db.sim_cards());
         self.dirty = true;
     }
 

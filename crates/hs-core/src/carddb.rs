@@ -35,6 +35,10 @@ pub struct Card {
     pub race: Option<String>,
     #[serde(default)]
     pub battlegrounds_premium_dbf_id: Option<i64>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub mechanics: Vec<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub is_battlegrounds_pool_minion: bool,
 }
 
 #[derive(Default)]
@@ -97,7 +101,24 @@ impl CardDb {
         ART_URL.replace("{id}", self.base_id(id))
     }
 
-    pub fn base_stats(&self) -> HashMap<String, (i32, i32)> {
-        self.cards.values().filter(|c| c.kind == "MINION").map(|c| (c.id.clone(), (c.attack, c.health))).collect()
+    /// Serviteurs BG pour le simulateur (stats imprimées, races, mots-clés).
+    pub fn sim_cards(&self) -> impl Iterator<Item = (String, crate::sim::effects::CardBase)> + '_ {
+        const KW: [&str; 11] = ["TAUNT", "DIVINE_SHIELD", "REBORN", "VENOMOUS", "POISONOUS", "WINDFURY", "DEATHRATTLE", "BACON_RALLY", "", "STEALTH", "MEGA_WINDFURY"];
+        self.cards
+            .values()
+            .filter(|c| c.kind == "MINION" && (c.id.starts_with("BG") || c.id.starts_with("TB_Bacon")))
+            .map(|c| {
+                let mut flags = 0u32;
+                for (bit, k) in KW.iter().enumerate() {
+                    if !k.is_empty() && c.mechanics.iter().any(|m| m == k) {
+                        flags |= 1 << bit;
+                    }
+                }
+                if c.is_battlegrounds_pool_minion {
+                    flags |= 1 << 8;
+                }
+                let races = if c.races.is_empty() { c.race.iter().cloned().collect() } else { c.races.clone() };
+                (c.id.clone(), crate::sim::effects::CardBase { atk: c.attack, hp: c.health, tier: c.tech_level.max(1), races, flags })
+            })
     }
 }

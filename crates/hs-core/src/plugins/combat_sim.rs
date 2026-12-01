@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use super::{Ctx, Plugin};
-use crate::bg::{BgEvent, HeroView, MinionView, Outcome};
+use crate::bg::{BgEvent, HeroView, MinionView, Outcome, PowerView};
 use crate::sim::{simulate, Effects, Side, SimSummary};
 
 const NAME: &str = "combat_sim";
@@ -14,6 +14,8 @@ const NAME: &str = "combat_sim";
 pub struct CombatSim {
     runs: u32,
     pending: Option<SimSummary>,
+    /// Dernier conseil « combat » (pour y ajouter le résultat réel)
+    last: Option<(String, String, &'static str, serde_json::Value)>,
     n: u32,
     hits: u32,
     brier: f64,
@@ -21,7 +23,7 @@ pub struct CombatSim {
 
 impl CombatSim {
     pub fn new(runs: u32) -> Self {
-        CombatSim { runs, pending: None, n: 0, hits: 0, brier: 0.0 }
+        CombatSim { runs, pending: None, last: None, n: 0, hits: 0, brier: 0.0 }
     }
 }
 
@@ -29,12 +31,46 @@ fn pct(x: f64) -> String {
     format!("{} %", (x * 100.0).round())
 }
 
-fn side(board: &[MinionView], hero: Option<&HeroView>, fx: &Effects) -> Side {
+struct SideInfo<'a> {
+    board: &'a [MinionView],
+    hero: Option<&'a HeroView>,
+    hand: &'a [MinionView],
+    gem_bonus: (i32, i32),
+    power: Option<&'a PowerView>,
+    turn: i64,
+}
+
+fn side(i: SideInfo, fx: &Effects) -> Side {
     Side {
-        board: board.iter().map(|m| m.to_sim(fx)).collect(),
-        tier: hero.map_or(1, |h| h.tier.max(1) as i32),
-        hero_hp: hero.map_or(40, |h| h.hp.max(1) as i32),
+        board: i.board.iter().map(|m| m.to_sim(fx)).collect(),
+        tier: i.hero.map_or(1, |h| h.tier.max(1) as i32),
+        hero_hp: i.hero.map_or(40, |h| h.hp.max(1) as i32),
+        hand: i.hand.iter().map(|m| m.to_sim(fx)).collect(),
+        gem_bonus: i.gem_bonus,
+        hero_power: i.power.map_or(String::new(), |p| p.card_id.clone()),
+        hp_sdn: i.power.map_or([0; 4], |p| p.sdn),
+        turn: i.turn as i32,
     }
+}
+
+/// Pouvoirs héroïques et bibelots qui peuvent agir en combat mais ne sont pas simulés.
+fn unmodeled_powers(fx: &Effects, powers: &[Option<&PowerView>], trinkets: &[&[PowerView]]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in powers.iter().flatten() {
+        if fx.hero_power_modeled(&p.card_id).is_none() {
+            out.push(p.name.clone());
+        }
+    }
+    for t in trinkets.iter().flat_map(|t| t.iter()) {
+        if hs_core_trinket_in_combat(&t.card_id) && !out.contains(&t.name) {
+            out.push(t.name.clone());
+        }
+    }
+    out
+}
+
+fn hs_core_trinket_in_combat(id: &str) -> bool {
+    crate::sim::defaults::COMBAT_TRINKETS.contains(&id)
 }
 
 fn unmodeled(fx: &Effects, boards: &[&[MinionView]]) -> Vec<String> {
@@ -102,24 +138,39 @@ impl Plugin for CombatSim {
                 if snap.my_board.is_empty() && snap.opp_board.is_empty() {
                     return;
                 }
-                let me = side(&snap.my_board, snap.me.as_ref(), ctx.fx);
-                let opp = side(&snap.opp_board, snap.opponent.as_ref(), ctx.fx);
+                let turn = ctx.tracker.turn;
+                let me = side(
+                    SideInfo { board: &snap.my_board, hero: snap.me.as_ref(), hand: &snap.my_hand, gem_bonus: snap.gem_bonus[0], power: snap.hero_powers[0].as_ref(), turn },
+                    ctx.fx,
+                );
+                let opp = side(
+                    SideInfo { board: &snap.opp_board, hero: snap.opponent.as_ref(), hand: &[], gem_bonus: snap.gem_bonus[1], power: snap.hero_powers[1].as_ref(), turn },
+                    ctx.fx,
+                );
                 let r = simulate(&me, &opp, ctx.fx, self.runs, snap.damage_cap as i32, None);
-                let um = unmodeled(ctx.fx, &[&snap.my_board, &snap.opp_board]);
+                let mut um = unmodeled(ctx.fx, &[&snap.my_board, &snap.opp_board]);
+                um.extend(unmodeled_powers(
+                    ctx.fx,
+                    &[snap.hero_powers[0].as_ref(), snap.hero_powers[1].as_ref()],
+                    &[&snap.trinkets[0], &snap.trinkets[1]],
+                ));
                 let opp_name = snap.opponent.as_ref().map_or("l'adversaire".to_string(), |h| h.name.clone());
                 ctx.clear(NAME, "preview");
-                ctx.advise(
-                    NAME,
-                    "combat",
-                    format!("Combat contre {opp_name}"),
-                    describe(&r, &um),
-                    level(&r),
-                    json!({ "kind": "sim", "sim": r, "turn": snap.turn,
-                            "my_board": snap.my_board, "opp_board": snap.opp_board }),
-                );
+                let title = format!("Combat contre {opp_name}");
+                let text = describe(&r, &um);
+                let data = json!({ "kind": "sim", "sim": r, "turn": snap.turn, "unmodeled": um,
+                                   "my_board": snap.my_board, "opp_board": snap.opp_board });
+                ctx.advise(NAME, "combat", title.clone(), text.clone(), level(&r), data.clone());
+                self.last = Some((title, text, level(&r), data));
                 self.pending = Some(r);
             }
             BgEvent::CombatEnd(o) if ctx.live => {
+                // Le résultat réel s'affiche à côté de la prédiction
+                if let Some((title, text, lvl, mut data)) = self.last.take() {
+                    data["result"] = json!(o.result);
+                    data["damage"] = json!(o.damage);
+                    ctx.advise(NAME, "combat", title, text, lvl, data);
+                }
                 let Some(r) = self.pending.take() else { return };
                 let probs = [r.win, r.tie, r.loss];
                 let actual = match o.result {
@@ -175,8 +226,21 @@ impl CombatSim {
             ctx.clear(NAME, "preview");
             return;
         }
-        let me = side(&st.board, st.me.as_ref(), ctx.fx);
-        let opp = side(&known.board, Some(next), ctx.fx);
+        let me = side(
+            SideInfo { board: &st.board, hero: st.me.as_ref(), hand: &st.hand, gem_bonus: st.gem_bonus, power: st.hero_power.as_ref(), turn: st.turn },
+            ctx.fx,
+        );
+        let opp = side(
+            SideInfo {
+                board: &known.board,
+                hero: Some(next),
+                hand: &[],
+                gem_bonus: known.gem_bonus,
+                power: known.hero_power.as_ref(),
+                turn: st.turn,
+            },
+            ctx.fx,
+        );
         let r = simulate(&me, &opp, ctx.fx, self.runs, 0, None);
         let ago = st.turn - known.turn;
         let um = unmodeled(ctx.fx, &[&st.board, &known.board]);

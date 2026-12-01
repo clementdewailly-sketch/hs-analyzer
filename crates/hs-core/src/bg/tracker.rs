@@ -138,7 +138,59 @@ impl BgTracker {
             races,
             special: SPECIAL_TAGS.iter().copied().filter(|t| e.flag(t)).collect(),
             art: db.art(&e.card_id),
+            sdn: [
+                e.int("TAG_SCRIPT_DATA_NUM_1") as i32,
+                e.int("TAG_SCRIPT_DATA_NUM_2") as i32,
+                e.int("TAG_SCRIPT_DATA_NUM_3") as i32,
+                e.int("TAG_SCRIPT_DATA_NUM_4") as i32,
+            ],
+            rally: e.flag("BACON_RALLY"),
         }
+    }
+
+    fn hand_views(&self, g: &Game, controller: i64) -> Vec<MinionView> {
+        let db = self.cards.read().unwrap();
+        let mut h: Vec<&Entity> = g
+            .entities
+            .values()
+            .filter(|e| e.controller() == controller && e.zone() == "HAND" && e.cardtype() == "MINION")
+            .collect();
+        h.sort_by_key(|e| e.int("ZONE_POSITION"));
+        h.into_iter().map(|e| self.minion_view(&db, e)).collect()
+    }
+
+    fn power_view(db: &CardDb, e: &Entity) -> PowerView {
+        PowerView {
+            card_id: e.card_id.clone(),
+            name: db.name(&e.card_id),
+            sdn: [
+                e.int("TAG_SCRIPT_DATA_NUM_1") as i32,
+                e.int("TAG_SCRIPT_DATA_NUM_2") as i32,
+                e.int("TAG_SCRIPT_DATA_NUM_3") as i32,
+                e.int("TAG_SCRIPT_DATA_NUM_4") as i32,
+            ],
+        }
+    }
+
+    /// Pouvoir héroïque et bibelots en jeu d'un joueur.
+    fn powers(&self, db: &CardDb, g: &Game, controller: i64) -> (Option<PowerView>, Vec<PowerView>) {
+        let mut hp: Option<&Entity> = None;
+        let mut trinkets: Vec<&Entity> = Vec::new();
+        for e in g.entities.values().filter(|e| e.controller() == controller && e.zone() == "PLAY") {
+            match e.cardtype() {
+                "HERO_POWER" if hp.map_or(true, |h| e.id > h.id) => hp = Some(e),
+                "BATTLEGROUND_TRINKET" => trinkets.push(e),
+                _ => {}
+            }
+        }
+        trinkets.sort_by_key(|e| e.id);
+        (hp.map(|e| Self::power_view(db, e)), trinkets.into_iter().map(|e| Self::power_view(db, e)).collect())
+    }
+
+    fn gem_bonus(&self, g: &Game, pid: Option<i64>) -> (i32, i32) {
+        pid.and_then(|p| g.player(p)).map_or((0, 0), |p| {
+            (p.int("BACON_BLOODGEMBUFFATKVALUE") as i32, p.int("BACON_BLOODGEMBUFFHEALTHVALUE") as i32)
+        })
     }
 
     fn hero_view(&self, db: &CardDb, h: &Entity) -> HeroView {
@@ -213,6 +265,14 @@ impl BgTracker {
 
         let my_board = self.board_views(g, g.local_pid.unwrap_or(0));
         let opp_board = self.board_views(g, dummy);
+        let my_hand = self.hand_views(g, g.local_pid.unwrap_or(0));
+        let gem_bonus = [self.gem_bonus(g, g.local_pid), self.gem_bonus(g, Some(dummy))];
+        let (my_hp, my_tr, opp_hp, opp_tr) = {
+            let db = self.cards.read().unwrap();
+            let (a, b) = self.powers(&db, g, g.local_pid.unwrap_or(0));
+            let (c, d) = self.powers(&db, g, dummy);
+            (a, b, c, d)
+        };
         let db = self.cards.read().unwrap();
         let lb = self.leaderboard(g);
         let mut me = self.my_hero(g).map(|h| self.hero_view(&db, lb.get(&h.int("PLAYER_ID")).copied().unwrap_or(h)));
@@ -230,10 +290,17 @@ impl BgTracker {
             opponent,
             my_board,
             opp_board: opp_board.clone(),
+            my_hand,
+            gem_bonus,
+            hero_powers: [my_hp, opp_hp],
+            trinkets: [my_tr, opp_tr],
             damage_cap: g.game_entity().map_or(0, |e| e.int("BACON_COMBAT_DAMAGE_CAP")),
         };
         if opp_id > 0 {
-            self.last_boards.insert(opp_id, KnownBoard { turn, board: opp_board });
+            self.last_boards.insert(
+                opp_id,
+                KnownBoard { turn, board: opp_board, hero_power: snap.hero_powers[1].clone(), gem_bonus: snap.gem_bonus[1] },
+            );
         }
         self.events.push(BgEvent::CombatStart(Box::new(snap)));
     }
@@ -275,6 +342,17 @@ impl BgTracker {
         }
     }
 
+    fn hand_views_with(&self, db: &CardDb, g: &Game) -> Vec<MinionView> {
+        let local = g.local_pid.unwrap_or(0);
+        let mut h: Vec<&Entity> = g
+            .entities
+            .values()
+            .filter(|e| e.controller() == local && e.zone() == "HAND" && e.cardtype() == "MINION")
+            .collect();
+        h.sort_by_key(|e| e.int("ZONE_POSITION"));
+        h.into_iter().map(|e| self.minion_view(db, e)).collect()
+    }
+
     pub fn state(&self, g: &Game) -> BgState {
         let db = self.cards.read().unwrap();
         let lb = self.leaderboard(g);
@@ -286,6 +364,10 @@ impl BgTracker {
         let board = self.board_of(g, g.local_pid.unwrap_or(0)).into_iter().map(|e| self.minion_view(&db, e)).collect();
         BgState {
             phase: self.phase,
+            hand: self.hand_views_with(&db, g),
+            gem_bonus: self.gem_bonus(g, g.local_pid),
+            hero_power: self.powers(&db, g, g.local_pid.unwrap_or(0)).0,
+            trinkets: self.powers(&db, g, g.local_pid.unwrap_or(0)).1,
             turn: self.turn,
             gold: lp.map_or(0, |p| p.int("RESOURCES") - p.int("RESOURCES_USED") + p.int("TEMP_RESOURCES")),
             tier: lp.map_or(0, |p| p.int("PLAYER_TECH_LEVEL")),

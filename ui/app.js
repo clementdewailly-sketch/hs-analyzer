@@ -14,6 +14,27 @@ const COMBAT_DISPLAY_MS = 35000;
 const PHASE = { shop: "Recrutement", combat: "Combat", over: "Partie terminée", idle: "" };
 const KW = [["divine_shield", "Bouclier"], ["poisonous", "Toxique"], ["venomous", "Venimeux"], ["reborn", "Réinc."], ["stealth", "Camouflé"]];
 const RES = { win: "V", tie: "É", loss: "D" };
+const RES_LABEL = { win: "victoire", tie: "égalité", loss: "défaite" };
+
+function renderSim(prefix, a, emptyText) {
+  const sim = a && a.data && a.data.sim;
+  $(prefix).classList.toggle("empty", !sim);
+  $(prefix + "-title").textContent = a ? a.title : emptyText;
+  $(prefix + "-sub").innerHTML = !sim ? "" : a.data.estimate
+    ? `<span class="estimate">Estimation</span> contre son dernier board connu, ${sim.runs.toLocaleString("fr-FR")} combats simulés.`
+    : `${sim.runs.toLocaleString("fr-FR")} combats simulés en ${(sim.micros / 1000).toFixed(1)} ms.`;
+  $(prefix + "-scale").hidden = !sim;
+  if (sim) {
+    $(prefix + "-scale").setAttribute("aria-label", `Victoire ${pct(sim.win)} %, égalité ${pct(sim.tie)} %, défaite ${pct(sim.loss)} %`);
+    for (const [c, x] of [["w", sim.win], ["t", sim.tie], ["l", sim.loss]]) {
+      const el = $(prefix + "-scale").querySelector("." + c);
+      el.style.flex = `${x} 1 0`;
+      el.querySelector("span").textContent = x >= 0.08 ? `${pct(x)} %` : "";
+    }
+  }
+  $(prefix + "-text").textContent = a ? a.text : "";
+  $(prefix + "-text").className = "verdict-text" + (a && a.level === "danger" ? " danger" : "");
+}
 
 let last = null;
 
@@ -73,33 +94,24 @@ function render(p) {
   const fight = find("combat");
   const preview = find("preview");
   const fresh = fight && Date.now() - fight.ts < COMBAT_DISPLAY_MS;
-  const v = fresh ? fight : preview || fight;
-  const sim = v && v.data && v.data.sim;
 
-  $("verdict").hidden = !v;
-  if (v) {
-    $("v-title").textContent = v.title;
-    $("v-sub").innerHTML = v.data.estimate
-      ? `<span class="estimate">Estimation</span> sur ${sim ? sim.runs.toLocaleString("fr-FR") : 0} combats simulés, contre le dernier board connu.`
-      : sim ? `${sim.runs.toLocaleString("fr-FR")} combats simulés en ${(sim.micros / 1000).toFixed(1)} ms.` : "";
-    $("v-scale").hidden = !sim;
-    if (sim) {
-      $("v-scale").setAttribute("aria-label", `Victoire ${pct(sim.win)} %, égalité ${pct(sim.tie)} %, défaite ${pct(sim.loss)} %`);
-      for (const [c, x] of [["w", sim.win], ["t", sim.tie], ["l", sim.loss]]) {
-        const el = $("v-scale").querySelector("." + c);
-        el.style.flex = `${x} 1 0`;
-        el.querySelector("span").textContent = x >= 0.08 ? `${pct(x)} %` : "";
-      }
-    }
-    $("v-text").textContent = v.text;
-    $("v-text").className = "verdict-text" + (v.level === "danger" ? " danger" : "");
-  }
+  // Panneau gauche : combat en cours / dernier combat (prédiction puis résultat réel)
+  $("last-label").textContent = fresh ? "Combat en cours" : "Dernier combat";
+  renderSim("last", fight, "Pas encore de combat dans cette partie.");
+  const res = fight && fight.data.result;
+  // Le résultat est connu tout de suite dans le journal : on attend la fin de l'animation pour ne rien gâcher.
+  $("last-result").textContent = !res ? "" : fresh ? "Résultat après l'animation…" :
+    `Résultat : ${RES_LABEL[res]}${fight.data.damage ? ` (${fight.data.damage} dégâts)` : ""}`;
+  $("last-result").className = "result " + (res && !fresh ? res : "");
+
+  // Panneau droit : prochain combat (estimation contre le dernier board connu)
+  renderSim("next", preview, s.next_opponent ? `Prochain adversaire : ${s.next_opponent.name}.` : "Prochain adversaire pas encore connu.");
 
   // Boards : ceux du combat affiché, sinon board actuel + dernier board connu de l'adversaire
   let opp = null;
   let mine = s.board;
   let oppTitle = "Board adverse";
-  if (v === fight && fight && fight.data.opp_board) {
+  if (fresh && fight.data.opp_board) {
     opp = fight.data.opp_board;
     mine = fight.data.my_board;
     oppTitle = `Board de ${fight.title.replace(/^Combat contre /, "")} (combat du tour ${fight.data.turn})`;
@@ -115,13 +127,15 @@ function render(p) {
   $("opp-board").innerHTML = board(opp, "Visible après votre premier affrontement.");
   $("my-board").innerHTML = board(mine, "Aucun serviteur sur le board.");
 
-  $("history").innerHTML = (s.history || [])
+  const shown = (s.history || []).slice(0, fresh && res ? -1 : undefined);
+  $("history").innerHTML = shown
     .map((h) => `<span class="chip ${h.result}" title="Tour ${h.turn}">${RES[h.result]}${h.damage ? " " + h.damage : ""}</span>`)
     .join("") || `<span class="empty hint">Aucun combat pour l'instant.</span>`;
 
   // Conseils des autres plugins (futurs compris)
   $("notes").innerHTML = adv
     .filter((a) => !(a.plugin === "combat_sim" && (a.key === "combat" || a.key === "preview")))
+    .filter((a) => !(fresh && a.key === "accuracy")) // pas de résultat avant la fin de l'animation
     .map((a) => `<div class="note ${esc(a.level)}"><h3>${esc(a.title)}</h3><p>${esc(a.text)}</p></div>`)
     .join("");
 }

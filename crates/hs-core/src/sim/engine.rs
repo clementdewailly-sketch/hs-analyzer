@@ -1,20 +1,28 @@
 //! Moteur de combat Battlegrounds (Monte Carlo).
 //!
-//! Règles génériques : premier attaquant = le plus gros board (tirage si égalité),
-//! attaques de gauche à droite, Provocation / Camouflage, Bouclier divin, Toxicité,
-//! Venimeux, Furie des vents (méga : 4 attaques), Réincarnation, Écrasement,
-//! dégâts = niveau de taverne + niveaux des survivants (plafonnés).
-//! Les effets propres aux cartes passent par le registre (`effects.rs`).
+//! Déroulé d'un combat :
+//! 1. premier attaquant = le plus gros board (tirage si égalité) ;
+//! 2. effets de « Début du combat » ;
+//! 3. attaques alternées, de gauche à droite (les serviteurs à 0 ATQ ne peuvent pas attaquer) :
+//!    Ralliement de l'attaquant → déclencheurs « quand un allié attaque » → échange de dégâts
+//!    → morts → déclencheurs « après avoir attaqué » → morts ;
+//! 4. morts : compteurs de Vengeance, déclencheurs « quand un allié meurt », râles d'agonie
+//!    (répétés par Titus), puis Réincarnations ;
+//! 5. dégâts au héros = niveau de taverne + niveaux des survivants (plafonnés).
+//!
+//! Les effets propres aux cartes sont dans `effects.rs` ; ce fichier ne contient que les règles
+//! génériques et les outils qu'utilisent les effets.
 
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
-use super::effects::Effects;
+use super::effects::{self, Effects, Fx};
 
 pub const MAX_BOARD: usize = 7;
-const MAX_ATTACKS: u32 = 400;
+const MAX_ATTACKS: u32 = 300;
+const MAX_DEPTH: u32 = 30;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Minion {
@@ -28,11 +36,18 @@ pub struct Minion {
     pub poisonous: bool,
     pub venomous: bool,
     pub reborn: bool,
+    /// Attaques par tour d'attaque (1, 2 = Furie des vents, 4 = Méga-furie)
     pub windfury: u8,
     pub stealth: bool,
     pub cleave: bool,
+    /// Possède un effet de Ralliement (déclenché quand il attaque)
+    pub rally: bool,
     pub races: Vec<String>,
-    // état de combat
+    /// Valeurs dynamiques de la carte ({0}..{3} du texte), lues dans le log
+    pub sdn: [i32; 4],
+    // --- état de combat ----------------------------------------------------------
+    #[serde(skip)]
+    pub fx: Fx,
     #[serde(skip)]
     pub uid: u32,
     #[serde(skip)]
@@ -41,6 +56,18 @@ pub struct Minion {
     pub dead: bool,
     #[serde(skip)]
     pub killed_by: Option<u32>,
+    /// Progression de Vengeance (morts alliées depuis le dernier déclenchement)
+    #[serde(skip)]
+    pub avenge: i32,
+    /// Compteur d'utilisations propre à l'effet (ex. Kodo : 3 fois par combat)
+    #[serde(skip)]
+    pub uses: i32,
+    /// Serviteurs mémorisés par l'effet (ex. Récupérateur cousu : copies à réinvoquer)
+    #[serde(skip)]
+    pub stash: Vec<Minion>,
+    /// Possède un râle d'agonie (compte pour les effets « râles déclenchés »)
+    #[serde(skip)]
+    pub has_dr: bool,
 }
 
 impl Minion {
@@ -50,15 +77,59 @@ impl Minion {
     pub fn is_race(&self, race: &str) -> bool {
         self.races.iter().any(|r| r == race || r == "ALL")
     }
+    pub fn alive(&self) -> bool {
+        !self.dead && self.hp > 0
+    }
+    /// Multiplicateur doré (2 si doré, sinon 1).
+    pub fn g(&self) -> i32 {
+        if self.golden {
+            2
+        } else {
+            1
+        }
+    }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Side {
     pub board: Vec<Minion>,
     /// Niveau de taverne du héros
     pub tier: i32,
     /// PV + armure restants
     pub hero_hp: i32,
+    /// Main (connue seulement pour le joueur local)
+    pub hand: Vec<Minion>,
+    /// Bonus des gemmes de sang au-delà du +1/+1 de base
+    pub gem_bonus: (i32, i32),
+    /// Pouvoir héroïque (ID de carte) et ses valeurs variables
+    pub hero_power: String,
+    pub hp_sdn: [i32; 4],
+    /// Tour de jeu (certains pouvoirs se débloquent au tour 7)
+    pub turn: i32,
+}
+
+/// État propre à un camp pendant un combat.
+#[derive(Clone, Debug, Default)]
+pub struct SideState {
+    pub tier: i32,
+    pub hand: Vec<Minion>,
+    /// Valeur d'une gemme de sang (attaque, vie)
+    pub gem: (i32, i32),
+    /// Serviteurs alliés morts pendant ce combat
+    pub deaths: i32,
+    /// Bonus de combat appliqués aux Bêtes / Morts-vivants (y compris celles invoquées ensuite)
+    pub beast_aura: (i32, i32),
+    pub undead_atk: i32,
+    /// Bonus des Scarabées « pour cette partie » gagné pendant le combat
+    pub beetle_bonus: (i32, i32),
+    /// Pouvoir héroïque
+    pub hero: effects::HeroFx,
+    pub hp_sdn: [i32; 4],
+    pub turn: i32,
+    /// Effet « quand vous avez de la place » déjà utilisé
+    pub space_done: bool,
+    /// Progression de Vengeance du pouvoir héroïque
+    pub hp_avenge: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,26 +141,37 @@ pub enum Winner {
 
 pub struct Combat<'a> {
     pub boards: [Vec<Minion>; 2],
+    pub sides: [SideState; 2],
     pub rng: &'a mut SmallRng,
     pub fx: &'a Effects,
-    tiers: [i32; 2],
     damage_cap: i32,
     next_uid: u32,
+    depth: u32,
 }
 
 impl<'a> Combat<'a> {
     pub fn new(me: &Side, opp: &Side, fx: &'a Effects, rng: &'a mut SmallRng, damage_cap: i32) -> Self {
         let mut c = Combat {
             boards: [Vec::with_capacity(MAX_BOARD), Vec::with_capacity(MAX_BOARD)],
+            sides: Default::default(),
             rng,
             fx,
-            tiers: [me.tier, opp.tier],
             damage_cap,
             next_uid: 0,
+            depth: 0,
         };
         for (s, side) in [me, opp].into_iter().enumerate() {
+            c.sides[s] = SideState {
+                tier: side.tier,
+                hand: side.hand.iter().map(|m| fx.prepare(m.clone())).collect(),
+                gem: (1 + side.gem_bonus.0, 1 + side.gem_bonus.1),
+                hero: effects::hero_fx(&side.hero_power),
+                hp_sdn: if side.hp_sdn == [0; 4] { fx.sdn_of(&side.hero_power) } else { side.hp_sdn },
+                turn: side.turn,
+                ..Default::default()
+            };
             for m in &side.board {
-                let m = c.fresh(m.clone());
+                let m = c.fresh(fx.prepare(m.clone()));
                 c.boards[s].push(m);
             }
         }
@@ -102,57 +184,146 @@ impl<'a> Combat<'a> {
         m.attacked = false;
         m.dead = false;
         m.killed_by = None;
+        m.avenge = 0;
         m
     }
 
-    /// Invoque un serviteur à une position (rien si le board est plein).
-    pub fn summon(&mut self, side: usize, m: Minion, pos: usize) -> bool {
-        if self.boards[side].len() >= MAX_BOARD {
-            return false;
+    // ==========================================================================
+    // Outils pour les effets
+    // ==========================================================================
+
+    pub fn idx(&self, side: usize, uid: u32) -> Option<usize> {
+        self.boards[side].iter().position(|m| m.uid == uid)
+    }
+    pub fn get(&self, side: usize, uid: u32) -> Option<&Minion> {
+        self.boards[side].iter().find(|m| m.uid == uid)
+    }
+    pub fn get_mut(&mut self, side: usize, uid: u32) -> Option<&mut Minion> {
+        self.boards[side].iter_mut().find(|m| m.uid == uid)
+    }
+    /// Retrouve un serviteur dans l'un ou l'autre camp.
+    pub fn find(&self, uid: u32) -> Option<(usize, usize)> {
+        (0..2).find_map(|s| self.idx(s, uid).map(|i| (s, i)))
+    }
+    pub fn alive(&self, side: usize) -> Vec<u32> {
+        self.boards[side].iter().filter(|m| m.alive()).map(|m| m.uid).collect()
+    }
+    pub fn alive_where(&self, side: usize, f: impl Fn(&Minion) -> bool) -> Vec<u32> {
+        self.boards[side].iter().filter(|m| m.alive() && f(m)).map(|m| m.uid).collect()
+    }
+    pub fn random_where(&mut self, side: usize, f: impl Fn(&Minion) -> bool) -> Option<u32> {
+        let c = self.alive_where(side, f);
+        c.choose(self.rng).copied()
+    }
+
+    /// Donne des stats (gère les effets « quand ATQ atteint X »).
+    pub fn buff(&mut self, side: usize, uid: u32, atk: i32, hp: i32) {
+        let Some(m) = self.get_mut(side, uid) else { return };
+        if !m.alive() {
+            return;
         }
-        let m = self.fresh(m);
+        m.atk = m.atk.saturating_add(atk).max(0);
+        m.hp = m.hp.saturating_add(hp);
+        effects::on_stats_changed(self, side, uid);
+    }
+
+    pub fn give_divine_shield(&mut self, side: usize, uid: u32) {
+        if let Some(m) = self.get_mut(side, uid) {
+            m.divine_shield = true;
+            effects::on_shield_changed(m);
+        }
+    }
+
+    /// Joue `n` gemmes de sang sur un serviteur.
+    pub fn play_gems(&mut self, side: usize, uid: u32, n: i32) {
+        if self.depth > MAX_DEPTH {
+            return;
+        }
+        self.depth += 1;
+        for _ in 0..n {
+            let (a, h) = self.sides[side].gem;
+            self.buff(side, uid, a, h);
+            effects::on_gem_played(self, side, uid);
+        }
+        self.depth -= 1;
+    }
+
+    /// Invoque un serviteur. Renvoie son identifiant (None si le board est plein).
+    pub fn summon(&mut self, side: usize, m: Minion, pos: usize) -> Option<u32> {
+        if self.boards[side].len() >= MAX_BOARD {
+            return None;
+        }
+        let m = self.fx.prepare(m);
+        let mut m = self.fresh(m);
+        let st = &self.sides[side];
+        if m.is_race("BEAST") {
+            m.atk += st.beast_aura.0;
+            m.hp += st.beast_aura.1;
+        }
+        if m.is_race("UNDEAD") {
+            m.atk += st.undead_atk;
+        }
+        if m.card_id.starts_with("BG28_603t") {
+            m.atk += st.beetle_bonus.0;
+            m.hp += st.beetle_bonus.1;
+        }
+        let uid = m.uid;
         let pos = pos.min(self.boards[side].len());
         self.boards[side].insert(pos, m);
-        true
+        effects::on_summon(self, side, uid);
+        Some(uid)
     }
 
-    /// Indices des serviteurs vivants d'un camp.
-    pub fn alive(&self, side: usize) -> Vec<usize> {
-        (0..self.boards[side].len()).filter(|&i| !self.boards[side][i].dead && self.boards[side][i].hp > 0).collect()
+    /// Crée un serviteur à partir des données de la carte (stats et mots-clés imprimés).
+    pub fn make(&self, card_id: &str) -> Minion {
+        self.fx.make(card_id)
     }
 
-    pub fn deal_damage(&mut self, src: Option<(usize, usize)>, side: usize, idx: usize, amount: i32) {
+    /// Inflige des dégâts. `src` = (camp, uid) de la source éventuelle.
+    pub fn damage(&mut self, src: Option<(usize, u32)>, side: usize, uid: u32, amount: i32) -> i32 {
         if amount <= 0 {
-            return;
+            return 0;
         }
-        let (poison, venom, src_uid) = match src {
-            Some((s, i)) => {
-                let m = &self.boards[s][i];
-                (m.poisonous, m.venomous, Some(m.uid))
-            }
-            None => (false, false, None),
-        };
-        let t = &mut self.boards[side][idx];
-        if t.dead {
-            return;
+        let (poison, venom) = src
+            .and_then(|(s, u)| self.get(s, u))
+            .map_or((false, false), |m| (m.poisonous, m.venomous));
+        let Some(t) = self.get_mut(side, uid) else { return 0 };
+        if !t.alive() {
+            return 0;
         }
         if t.divine_shield {
             t.divine_shield = false;
-            return;
+            effects::on_shield_changed(t);
+            return 0;
         }
         t.hp -= amount;
         if poison || venom {
             t.hp = t.hp.min(0);
         }
         if t.hp <= 0 && t.killed_by.is_none() {
-            t.killed_by = src_uid;
+            t.killed_by = src.map(|(_, u)| u);
         }
-        if venom {
-            if let Some((s, i)) = src {
-                self.boards[s][i].venomous = false;
+        if let Some((s, u)) = src {
+            if venom {
+                if let Some(m) = self.get_mut(s, u) {
+                    m.venomous = false;
+                }
             }
+            effects::on_damage_dealt(self, s, u, amount);
+        }
+        amount
+    }
+
+    /// Détruit un serviteur.
+    pub fn destroy(&mut self, side: usize, uid: u32) {
+        if let Some(m) = self.get_mut(side, uid) {
+            m.hp = m.hp.min(0);
         }
     }
+
+    // ==========================================================================
+    // Déroulé
+    // ==========================================================================
 
     pub fn run(mut self) -> (Winner, i32) {
         let (n0, n1) = (self.boards[0].len(), self.boards[1].len());
@@ -163,43 +334,41 @@ impl<'a> Combat<'a> {
         } else {
             self.rng.gen_range(0..2)
         };
-        let fx = self.fx;
-        fx.start_of_combat(&mut self, turn);
+        effects::hero_start_of_combat(&mut self, turn);
+        self.resolve_deaths();
+        effects::start_of_combat(&mut self, turn);
         self.resolve_deaths();
 
         let mut attacks = 0;
         while !self.boards[0].is_empty() && !self.boards[1].is_empty() && attacks < MAX_ATTACKS {
-            let Some(a) = self.next_attacker(turn) else {
+            let Some(uid) = self.next_attacker(turn) else {
                 if self.next_attacker(1 - turn).is_none() {
-                    break; // personne ne peut attaquer
+                    break; // personne ne peut attaquer : égalité
                 }
                 turn = 1 - turn;
                 continue;
             };
-            let uid = self.boards[turn][a].uid;
-            let swings = self.boards[turn][a].windfury.max(1);
+            let swings = self.get(turn, uid).map_or(1, |m| m.windfury.max(1));
             for _ in 0..swings {
-                let Some(ai) = self.boards[turn].iter().position(|m| m.uid == uid) else { break };
-                if self.boards[1 - turn].is_empty() {
+                if self.get(turn, uid).map_or(true, |m| !m.alive()) || self.boards[1 - turn].is_empty() {
                     break;
                 }
-                self.attack(turn, ai);
+                self.attack(turn, uid, None);
                 attacks += 1;
-                self.resolve_deaths();
             }
-            if let Some(ai) = self.boards[turn].iter().position(|m| m.uid == uid) {
-                self.boards[turn][ai].attacked = true;
+            if let Some(m) = self.get_mut(turn, uid) {
+                m.attacked = true;
             }
             turn = 1 - turn;
         }
         self.result()
     }
 
-    fn next_attacker(&mut self, side: usize) -> Option<usize> {
+    fn next_attacker(&mut self, side: usize) -> Option<u32> {
         let b = &mut self.boards[side];
-        let first = b.iter().position(|m| m.atk > 0)?;
-        if let Some(i) = b.iter().position(|m| m.atk > 0 && !m.attacked) {
-            return Some(i);
+        let first = b.iter().find(|m| m.atk > 0 && m.alive())?.uid;
+        if let Some(m) = b.iter().find(|m| m.atk > 0 && m.alive() && !m.attacked) {
+            return Some(m.uid);
         }
         for m in b.iter_mut() {
             m.attacked = false; // nouveau cycle
@@ -207,46 +376,102 @@ impl<'a> Combat<'a> {
         Some(first)
     }
 
-    fn pick_target(&mut self, side: usize) -> Option<usize> {
+    pub fn pick_target(&mut self, side: usize) -> Option<u32> {
         let b = &self.boards[side];
-        let visible: Vec<usize> = (0..b.len()).filter(|&i| !b[i].stealth).collect();
-        let pool: Vec<usize> = if visible.is_empty() { (0..b.len()).collect() } else { visible };
-        let taunts: Vec<usize> = pool.iter().copied().filter(|&i| b[i].taunt).collect();
-        let pool = if taunts.is_empty() { pool } else { taunts };
+        let alive: Vec<&Minion> = b.iter().filter(|m| m.alive()).collect();
+        let visible: Vec<&Minion> = alive.iter().copied().filter(|m| !m.stealth).collect();
+        let pool = if visible.is_empty() { alive } else { visible };
+        let taunts: Vec<u32> = pool.iter().filter(|m| m.taunt).map(|m| m.uid).collect();
+        let all: Vec<u32> = pool.iter().map(|m| m.uid).collect();
+        let pool = if taunts.is_empty() { all } else { taunts };
         pool.choose(self.rng).copied()
     }
 
-    fn attack(&mut self, side: usize, a: usize) {
-        let enemy = 1 - side;
-        let Some(t) = self.pick_target(enemy) else { return };
-        self.boards[side][a].stealth = false;
-        let fx = self.fx;
-        fx.on_attack(self, side, a, t);
-        let atk = self.boards[side][a].atk;
-        let def_atk = self.boards[enemy][t].atk;
-        let targets: Vec<usize> = if self.boards[side][a].cleave {
-            let lo = t.saturating_sub(1);
-            let hi = (t + 1).min(self.boards[enemy].len() - 1);
-            (lo..=hi).collect()
-        } else {
-            vec![t]
-        };
-        for v in targets {
-            self.deal_damage(Some((side, a)), enemy, v, atk);
+    /// Une attaque complète. `forced` impose la cible (effets « attaque immédiatement la cible »).
+    pub fn attack(&mut self, side: usize, a: u32, forced: Option<u32>) {
+        if self.depth > MAX_DEPTH {
+            return;
         }
-        self.deal_damage(Some((enemy, t)), side, a, def_atk);
+        self.depth += 1;
+        self.attack_inner(side, a, forced);
+        self.depth -= 1;
     }
 
-    /// Retire les morts puis déclenche râles d'agonie et réincarnations (gauche→droite).
+    fn attack_inner(&mut self, side: usize, a: u32, forced: Option<u32>) {
+        let enemy = 1 - side;
+        let mut t = match forced.filter(|t| self.get(enemy, *t).map_or(false, |m| m.alive())) {
+            Some(t) => t,
+            None => match self.pick_target(enemy) {
+                Some(t) => t,
+                None => return,
+            },
+        };
+        if let Some(m) = self.get_mut(side, a) {
+            m.stealth = false;
+        }
+
+        // Ralliement, puis déclencheurs « quand un allié attaque »
+        if self.get(side, a).map_or(false, |m| m.rally) {
+            effects::rally(self, side, a, t);
+        }
+        effects::on_friendly_attack(self, side, a, t);
+        if self.boards.iter().flatten().any(|m| m.hp <= 0) {
+            self.resolve_deaths();
+        }
+        if self.get(side, a).map_or(true, |m| !m.alive()) {
+            return;
+        }
+        if self.get(enemy, t).map_or(true, |m| !m.alive()) {
+            match self.pick_target(enemy) {
+                Some(n) => t = n,
+                None => return,
+            }
+        }
+
+        // Échange de dégâts
+        let (atk, cleave) = {
+            let m = self.get(side, a).unwrap();
+            (m.atk, m.cleave)
+        };
+        let def_atk = self.get(enemy, t).map_or(0, |m| m.atk);
+        let before = self.get(enemy, t).map_or(0, |m| if m.divine_shield { i32::MAX } else { m.hp });
+        let mut victims = vec![t];
+        if cleave {
+            if let Some(i) = self.idx(enemy, t) {
+                if i > 0 {
+                    victims.insert(0, self.boards[enemy][i - 1].uid);
+                }
+                if i + 1 < self.boards[enemy].len() {
+                    victims.push(self.boards[enemy][i + 1].uid);
+                }
+            }
+        }
+        for v in victims {
+            self.damage(Some((side, a)), enemy, v, atk);
+        }
+        self.damage(Some((enemy, t)), side, a, def_atk);
+        let killed = self.get(enemy, t).map_or(false, |m| m.hp <= 0);
+        let excess = if killed && before != i32::MAX { atk - before } else { 0 };
+        let t_pos = self.idx(enemy, t);
+        self.resolve_deaths();
+
+        effects::after_attack(self, side, a, killed, excess, t_pos);
+        self.resolve_deaths();
+    }
+
+    /// Retire les morts puis déclenche Vengeance, râles d'agonie et Réincarnations.
     pub fn resolve_deaths(&mut self) {
-        for _ in 0..50 {
+        if self.depth > MAX_DEPTH {
+            return;
+        }
+        self.depth += 1;
+        for _ in 0..60 {
             let mut dying: Vec<(usize, usize, Minion)> = Vec::new();
             for side in 0..2 {
                 let mut removed = 0;
                 let mut keep = Vec::with_capacity(self.boards[side].len());
-                for (pos, m) in std::mem::take(&mut self.boards[side]).into_iter().enumerate() {
+                for (pos, mut m) in std::mem::take(&mut self.boards[side]).into_iter().enumerate() {
                     if m.hp <= 0 || m.dead {
-                        let mut m = m;
                         m.dead = true;
                         dying.push((side, pos - removed, m));
                         removed += 1;
@@ -257,41 +482,45 @@ impl<'a> Combat<'a> {
                 self.boards[side] = keep;
             }
             if dying.is_empty() {
-                return;
+                break;
             }
-            let fx = self.fx;
             for (side, pos, m) in &dying {
-                fx.on_death(self, *side, m, *pos);
+                self.sides[*side].deaths += 1;
+                effects::on_friendly_death(self, *side, m);
+                let times = 1 + effects::extra_deathrattles(self, *side);
+                for _ in 0..times {
+                    if effects::deathrattle(self, *side, m, *pos) {
+                        effects::on_deathrattle_triggered(self, *side);
+                    }
+                }
+            }
+            for (side, _, m) in &dying {
+                effects::hero_on_friendly_death(self, *side, m);
             }
             for (side, pos, m) in dying {
                 if m.reborn {
-                    let mut c = m.clone();
-                    if let Some((atk, _)) = fx.base_stats(&m.card_id) {
-                        c.atk = atk;
+                    let mut c = self.make(&m.card_id);
+                    if c.atk == 0 && c.hp == 0 {
+                        c = m.clone();
                     }
+                    c.sdn = m.sdn;
                     c.hp = 1;
                     c.reborn = false;
-                    self.summon(side, c, pos);
+                    if let Some(uid) = self.summon(side, c, pos) {
+                        effects::after_reborn(self, side, uid);
+                    }
                 }
             }
         }
-    }
-
-    /// Le serviteur `uid` est-il encore en vie ? Renvoie sa position.
-    pub fn find(&self, uid: u32) -> Option<(usize, usize)> {
-        for s in 0..2 {
-            if let Some(i) = self.boards[s].iter().position(|m| m.uid == uid) {
-                return Some((s, i));
-            }
-        }
-        None
+        effects::hero_when_space(self);
+        self.depth -= 1;
     }
 
     fn result(&self) -> (Winner, i32) {
         let (a0, a1) = (&self.boards[0], &self.boards[1]);
         let (w, surv, tier) = match (a0.is_empty(), a1.is_empty()) {
-            (false, true) => (Winner::Me, a0, self.tiers[0]),
-            (true, false) => (Winner::Opp, a1, self.tiers[1]),
+            (false, true) => (Winner::Me, a0, self.sides[0].tier),
+            (true, false) => (Winner::Opp, a1, self.sides[1].tier),
             _ => return (Winner::Tie, 0),
         };
         let mut dmg = tier + surv.iter().map(|m| m.tier).sum::<i32>();

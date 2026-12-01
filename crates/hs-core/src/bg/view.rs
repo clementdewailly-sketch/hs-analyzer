@@ -25,6 +25,9 @@ pub struct MinionView {
     pub races: Vec<String>,
     pub special: Vec<&'static str>,
     pub art: String,
+    /// Valeurs variables de la carte ({0}..{3})
+    pub sdn: [i32; 4],
+    pub rally: bool,
 }
 
 impl MinionView {
@@ -43,7 +46,9 @@ impl MinionView {
             windfury: self.windfury,
             stealth: self.stealth,
             cleave: fx.has_cleave(&self.card_id),
+            rally: self.rally,
             races: self.races.clone(),
+            sdn: self.sdn,
             ..Default::default()
         }
     }
@@ -62,6 +67,14 @@ pub struct HeroView {
     pub art: String,
 }
 
+/// Pouvoir héroïque ou bibelot.
+#[derive(Clone, Debug, Serialize)]
+pub struct PowerView {
+    pub card_id: String,
+    pub name: String,
+    pub sdn: [i32; 4],
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CombatSnapshot {
     pub turn: i64,
@@ -69,6 +82,13 @@ pub struct CombatSnapshot {
     pub opponent: Option<HeroView>,
     pub my_board: Vec<MinionView>,
     pub opp_board: Vec<MinionView>,
+    /// Serviteurs de ma main (certains effets de Début du combat s'en servent)
+    pub my_hand: Vec<MinionView>,
+    /// Bonus des gemmes de sang au-delà de +1/+1 (moi, adversaire)
+    pub gem_bonus: [(i32, i32); 2],
+    /// Pouvoirs héroïques et bibelots (moi, adversaire)
+    pub hero_powers: [Option<PowerView>; 2],
+    pub trinkets: [Vec<PowerView>; 2],
     pub damage_cap: i64,
 }
 
@@ -92,11 +112,17 @@ pub struct CombatOutcome {
 pub struct KnownBoard {
     pub turn: i64,
     pub board: Vec<MinionView>,
+    pub hero_power: Option<PowerView>,
+    pub gem_bonus: (i32, i32),
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct BgState {
     pub phase: &'static str,
+    pub hand: Vec<MinionView>,
+    pub gem_bonus: (i32, i32),
+    pub hero_power: Option<PowerView>,
+    pub trinkets: Vec<PowerView>,
     pub turn: i64,
     pub gold: i64,
     pub tier: i64,

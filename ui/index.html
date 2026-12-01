@@ -42,15 +42,28 @@
   </aside>
 
   <div id="game" hidden>
-    <section id="verdict">
-      <p class="title" id="v-title"></p>
-      <p class="sub" id="v-sub"></p>
-      <div class="scale" id="v-scale" role="img">
-        <div class="w"><span></span></div><div class="t"><span></span></div><div class="l"><span></span></div>
-      </div>
-      <div class="legend"><span><i class="sw-w"></i>Victoire</span><span><i class="sw-t"></i>Égalité</span><span><i class="sw-l"></i>Défaite</span></div>
-      <p class="verdict-text" id="v-text"></p>
-    </section>
+    <div class="verdicts">
+      <section class="verdict" id="last" aria-live="polite">
+        <h2 id="last-label">Dernier combat</h2>
+        <p class="title" id="last-title"></p>
+        <p class="sub" id="last-sub"></p>
+        <div class="scale" id="last-scale" role="img">
+          <div class="w"><span></span></div><div class="t"><span></span></div><div class="l"><span></span></div>
+        </div>
+        <p class="result" id="last-result"></p>
+        <p class="verdict-text" id="last-text"></p>
+      </section>
+      <section class="verdict" id="next" aria-live="polite">
+        <h2>Prochain combat</h2>
+        <p class="title" id="next-title"></p>
+        <p class="sub" id="next-sub"></p>
+        <div class="scale" id="next-scale" role="img">
+          <div class="w"><span></span></div><div class="t"><span></span></div><div class="l"><span></span></div>
+        </div>
+        <p class="verdict-text" id="next-text"></p>
+      </section>
+    </div>
+    <div class="legend"><span><i class="sw-w"></i>Victoire</span><span><i class="sw-t"></i>Égalité</span><span><i class="sw-l"></i>Défaite</span></div>
 
     <section class="board-block">
       <h2 id="opp-title">Board adverse</h2>

@@ -71,12 +71,27 @@ Prérequis côté dépôt (une seule fois) : le secret `TAURI_SIGNING_PRIVATE_KE
 privée de signature des mises à jour. **Sans cette clé, plus aucune mise à jour ne peut être
 publiée pour les installations existantes** : garde-la précieusement, hors du dépôt.
 
-## Limites actuelles du simulateur
+## Ce que simule le moteur
 
-Gère : ordre d'attaque, Provocation, Camouflage, Bouclier divin, Toxicité, Venimeux, Furie des
-vents et Méga-furie, Réincarnation, plafond de dégâts, et quelques râles d'agonie.
-Pas encore : pouvoirs héroïques, « Début du combat », « Vengeance », auras, bibelots et anomalies,
-et la plupart des effets de cartes. Le panneau « Fiabilité » mesure l'écart partie après partie.
+- **Règles** : ordre d'attaque, Provocation, Camouflage, Bouclier divin, Toxicité, Venimeux, Furie des
+  vents et Méga-furie, Réincarnation (stats imprimées), limite de 7 serviteurs, plafond de dégâts.
+- **Déclencheurs** : Début du combat, Ralliement, « quand un allié attaque », « après avoir attaqué »,
+  Vengeance, râles d'agonie (et Titus), « quand un allié meurt », Réincarnation, invocations, dégâts
+  infligés, gemmes de sang, auras de combat (Bêtes, Morts-vivants, Scarabées).
+- **Cartes** : les 303 serviteurs du pool actuel sont classés. Ceux qui agissent en combat sont
+  simulés, versions dorées comprises (d'après leur propre texte). Les autres sont marqués sans effet
+  en combat (taverne, main, coéquipier). Les valeurs qui grandissent pendant la partie (Scarabées,
+  Ralliements, Vengeance…) sont lues dans le log (`TAG_SCRIPT_DATA_NUM_1..4`).
+- **Ta main** : utilisée par les effets qui en dépendent (Éclaireur volage, Fourrageur, Mrrrglr…).
+- **Pouvoirs héroïques** : Illidan, Ragnaros, Al'Akir, Mukla (Cire), Phylactère, Pousse-toi de là,
+  Fervolupe/Force Foudrepique, Ozumat, Onyxia, Rage.
+
+Pas encore simulés (signalés dans l'interface quand ils sont en jeu) : les **bibelots** à effet de
+combat, quelques pouvoirs liés à un choix fait en taverne, les **anomalies**, et la main de
+l'adversaire (inconnue).
+
+Mettre à jour les données de cartes après un patch : `pip install -U hearthstone-data` puis
+`python tools/gen_sdn_defaults.py`. Le test `every_pool_minion_is_classified` liste les nouveautés.
 
 Illustrations et données de cartes : [HearthstoneJSON](https://hearthstonejson.com). Hearthstone et
 ses illustrations © Blizzard Entertainment. Projet non affilié à Blizzard.

@@ -71,22 +71,27 @@ h2 { font-size: 14px; font-weight: 700; color: var(--muted); margin: 0 0 10px; }
 .hero .name small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
 .hero .hp { font-weight: 800; font-variant-numeric: tabular-nums; }
 
-/* Le verdict : l'élément central */
-#verdict { margin-bottom: 28px; }
-#verdict .title { font-size: 20px; font-weight: 700; margin: 0 0 4px; }
-#verdict .sub { color: var(--muted); margin: 0 0 14px; }
-.scale { display: flex; height: 64px; border-radius: 6px; overflow: hidden; background: var(--plank); }
+/* Les verdicts : dernier combat et prochain combat, toujours visibles */
+.verdicts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+@media (max-width: 1100px) { .verdicts { grid-template-columns: 1fr; } }
+.verdict { background: var(--plank); border-radius: 8px; padding: 14px 16px; min-height: 150px; }
+.verdict .title { font-size: 18px; font-weight: 700; margin: 0 0 2px; }
+.verdict .sub { color: var(--muted); margin: 0 0 10px; font-size: 13px; }
+.verdict.empty .title { color: var(--muted); font-weight: 400; font-size: 15px; }
+.scale { display: flex; height: 52px; border-radius: 6px; overflow: hidden; background: var(--wood); }
 .scale div {
   display: flex; align-items: center; justify-content: center; min-width: 0;
-  font-weight: 800; font-size: 26px; font-variant-numeric: tabular-nums; color: #120c0d;
+  font-weight: 800; font-size: 22px; font-variant-numeric: tabular-nums; color: #120c0d;
   transition: flex-grow .5s ease;
 }
 .scale .w { background: var(--win); } .scale .t { background: var(--tie); } .scale .l { background: var(--loss); }
 .scale span { overflow: hidden; white-space: nowrap; }
-.legend { display: flex; gap: 20px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.legend { display: flex; gap: 20px; margin: 8px 0 24px; font-size: 13px; color: var(--muted); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
 .sw-w { background: var(--win); } .sw-t { background: var(--tie); } .sw-l { background: var(--loss); }
-.verdict-text { margin-top: 12px; max-width: 75ch; }
+.result { margin: 10px 0 0; font-weight: 700; }
+.result.win { color: var(--win); } .result.tie { color: var(--tie); } .result.loss { color: #ff8a80; }
+.verdict-text { margin: 8px 0 0; color: var(--ink); font-size: 14px; }
 .verdict-text.danger { color: #ff9b8f; font-weight: 700; }
 .estimate { color: var(--brass); }
 
