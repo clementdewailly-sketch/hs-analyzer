@@ -5,6 +5,7 @@
 //! - `brain` : mémoire persistante, apprentissage, diagnostics, rapport.
 
 pub mod brain;
+pub mod context;
 pub mod nn;
 
 pub use brain::{Brain, Issue, SharedBrain};

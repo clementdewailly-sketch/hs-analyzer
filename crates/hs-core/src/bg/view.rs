@@ -94,6 +94,24 @@ pub struct CombatSnapshot {
     pub hero_powers: [Option<PowerView>; 2],
     pub trinkets: [Vec<PowerView>; 2],
     pub damage_cap: i64,
+    /// Duo : les quatre bandes, dans l'ordre de passage
+    pub duo: Option<DuoSnapshot>,
+}
+
+/// Une bande de Duo : le joueur, son héros, son board.
+#[derive(Clone, Debug, Serialize)]
+pub struct DuoFighter {
+    pub player_id: i64,
+    pub hero: Option<HeroView>,
+    pub board: Vec<MinionView>,
+    pub power: Option<PowerView>,
+}
+
+/// Combat de Duo : chaque équipe, premier combattant en tête.
+#[derive(Clone, Debug, Serialize)]
+pub struct DuoSnapshot {
+    pub mine: Vec<DuoFighter>,
+    pub theirs: Vec<DuoFighter>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]

@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use super::{Ctx, Plugin};
-use crate::bg::{BgEvent, HeroView, MinionView, Outcome, PowerView};
+use crate::bg::{BgEvent, CombatSnapshot, DuoFighter, HeroView, MinionView, Outcome, PowerView};
 use crate::sim::{simulate, Effects, Side, SimSummary};
 
 const NAME: &str = "combat_sim";
@@ -55,7 +55,35 @@ fn side(i: SideInfo, fx: &Effects) -> Side {
         hero_power: i.power.map_or(String::new(), |p| p.card_id.clone()),
         hp_sdn: i.power.map_or([0; 4], |p| p.sdn),
         turn: i.turn as i32,
+        relay: None,
     }
+}
+
+/// Duo : une équipe = son premier combattant, avec le second en relais.
+fn duo_team(fighters: &[DuoFighter], snap: &CombatSnapshot, mine: bool, fx: &Effects) -> Option<Side> {
+    let mut sides: Vec<Side> = fighters
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            // Main et gemmes ne sont connues que pour moi
+            let me_here = mine && f.player_id == snap.me.as_ref().map_or(-1, |h| h.player_id);
+            side(
+                SideInfo {
+                    board: &f.board,
+                    hero: f.hero.as_ref(),
+                    hand: if me_here { &snap.my_hand } else { &[] },
+                    gem_bonus: if me_here { snap.gem_bonus[0] } else if !mine && i == 0 { snap.gem_bonus[1] } else { (0, 0) },
+                    power: f.power.as_ref(),
+                    turn: snap.turn,
+                },
+                fx,
+            )
+        })
+        .collect();
+    let second = if sides.len() > 1 { Some(sides.remove(1)) } else { None };
+    let mut first = sides.into_iter().next()?;
+    first.relay = second.map(Box::new);
+    Some(first)
 }
 
 /// Pouvoirs héroïques et bibelots qui peuvent agir en combat mais ne sont pas simulés.
@@ -144,16 +172,25 @@ impl Plugin for CombatSim {
                     return;
                 }
                 let turn = ctx.tracker.turn;
-                let me = side(
+                let mut me = side(
                     SideInfo { board: &snap.my_board, hero: snap.me.as_ref(), hand: &snap.my_hand, gem_bonus: snap.gem_bonus[0], power: snap.hero_powers[0].as_ref(), turn },
                     ctx.fx,
                 );
-                let opp = side(
+                let mut opp = side(
                     SideInfo { board: &snap.opp_board, hero: snap.opponent.as_ref(), hand: &[], gem_bonus: snap.gem_bonus[1], power: snap.hero_powers[1].as_ref(), turn },
                     ctx.fx,
                 );
+                // Duo : combat en relais, les quatre bandes dans l'ordre de passage
+                let mut boards: Vec<&[MinionView]> = vec![&snap.my_board, &snap.opp_board];
+                if let Some(d) = &snap.duo {
+                    if let (Some(a), Some(b)) = (duo_team(&d.mine, snap, true, ctx.fx), duo_team(&d.theirs, snap, false, ctx.fx)) {
+                        me = a;
+                        opp = b;
+                    }
+                    boards = d.mine.iter().chain(&d.theirs).map(|f| f.board.as_slice()).collect();
+                }
                 let r = simulate(&me, &opp, ctx.fx, self.runs, snap.damage_cap as i32, None);
-                let mut um = unmodeled(ctx.fx, &[&snap.my_board, &snap.opp_board]);
+                let mut um = unmodeled(ctx.fx, &boards);
                 um.extend(unmodeled_powers(
                     ctx.fx,
                     &[snap.hero_powers[0].as_ref(), snap.hero_powers[1].as_ref()],
@@ -164,7 +201,7 @@ impl Plugin for CombatSim {
                 let title = format!("Combat contre {opp_name}");
                 let text = describe(&r, &um);
                 let data = json!({ "kind": "sim", "sim": r, "turn": snap.turn, "unmodeled": um,
-                                   "my_board": snap.my_board, "opp_board": snap.opp_board });
+                                   "my_board": snap.my_board, "opp_board": snap.opp_board, "duo": snap.duo });
                 ctx.advise(NAME, "combat", title.clone(), text.clone(), level(&r), data.clone());
                 self.last = Some((title, text, level(&r), data));
                 self.pending = Some(r);

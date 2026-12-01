@@ -121,6 +121,8 @@ pub struct Side {
     pub hp_sdn: [i32; 4],
     /// Tour de jeu (certains pouvoirs se débloquent au tour 7)
     pub turn: i32,
+    /// Duo : le coéquipier qui prend le relais quand cette bande est détruite
+    pub relay: Option<Box<Side>>,
 }
 
 /// État propre à un camp pendant un combat.
@@ -162,6 +164,8 @@ pub struct Combat<'a> {
     damage_cap: i32,
     next_uid: u32,
     depth: u32,
+    /// Duo : coéquipier de chaque camp qui n'est pas encore entré
+    relays: [Option<Side>; 2],
 }
 
 impl<'a> Combat<'a> {
@@ -174,24 +178,43 @@ impl<'a> Combat<'a> {
             damage_cap,
             next_uid: 0,
             depth: 0,
+            relays: [me.relay.as_deref().cloned(), opp.relay.as_deref().cloned()],
         };
         for (s, side) in [me, opp].into_iter().enumerate() {
-            c.sides[s] = SideState {
-                tier: side.tier,
-                hand: side.hand.iter().map(|m| if m.prepared { m.clone() } else { fx.prepare(m.clone()) }).collect(),
-                gem: (1 + side.gem_bonus.0, 1 + side.gem_bonus.1),
-                hero: effects::hero_fx(&side.hero_power),
-                hp_sdn: if side.hp_sdn == [0; 4] { fx.sdn_of(&side.hero_power) } else { side.hp_sdn },
-                turn: side.turn,
-                ..Default::default()
-            };
-            for m in &side.board {
-                let m = if m.prepared { m.clone() } else { fx.prepare(m.clone()) };
-                let m = c.fresh(m);
-                c.boards[s].push(m);
-            }
+            c.load_side(s, side);
         }
         c
+    }
+
+    /// Installe une bande (et son héros) dans un camp.
+    fn load_side(&mut self, s: usize, side: &Side) {
+        let fx = self.fx;
+        self.sides[s] = SideState {
+            tier: side.tier,
+            hand: side.hand.iter().map(|m| if m.prepared { m.clone() } else { fx.prepare(m.clone()) }).collect(),
+            gem: (1 + side.gem_bonus.0, 1 + side.gem_bonus.1),
+            hero: effects::hero_fx(&side.hero_power),
+            hp_sdn: if side.hp_sdn == [0; 4] { fx.sdn_of(&side.hero_power) } else { side.hp_sdn },
+            turn: side.turn,
+            ..Default::default()
+        };
+        self.boards[s].clear();
+        for m in &side.board {
+            let m = if m.prepared { m.clone() } else { fx.prepare(m.clone()) };
+            let m = self.fresh(m);
+            self.boards[s].push(m);
+        }
+    }
+
+    /// Duo : une bande détruite est remplacée par celle du coéquipier.
+    fn relay_if_needed(&mut self) {
+        for s in 0..2 {
+            if self.boards[s].iter().all(|m| !m.alive()) {
+                if let Some(next) = self.relays[s].take() {
+                    self.load_side(s, &next);
+                }
+            }
+        }
     }
 
     fn fresh(&mut self, mut m: Minion) -> Minion {
@@ -342,6 +365,7 @@ impl<'a> Combat<'a> {
     // ==========================================================================
 
     pub fn run(mut self) -> (Winner, i32) {
+        self.relay_if_needed();
         let (n0, n1) = (self.boards[0].len(), self.boards[1].len());
         let mut turn = if n0 > n1 {
             0
@@ -356,7 +380,11 @@ impl<'a> Combat<'a> {
         self.resolve_deaths();
 
         let mut attacks = 0;
-        while !self.boards[0].is_empty() && !self.boards[1].is_empty() && attacks < MAX_ATTACKS {
+        while attacks < MAX_ATTACKS {
+            self.relay_if_needed();
+            if self.boards[0].is_empty() || self.boards[1].is_empty() {
+                break;
+            }
             let Some(uid) = self.next_attacker(turn) else {
                 if self.next_attacker(1 - turn).is_none() {
                     break; // personne ne peut attaquer : égalité
@@ -544,6 +572,11 @@ impl<'a> Combat<'a> {
             _ => return (Winner::Tie, 0),
         };
         let mut dmg = tier + surv.iter().map(|m| m.tier).sum::<i32>();
+        // Duo : le coéquipier qui n'a pas eu à combattre ajoute ses dégâts.
+        let w_side = if matches!(w, Winner::Me) { 0 } else { 1 };
+        if let Some(r) = &self.relays[w_side] {
+            dmg += r.tier + r.board.iter().map(|m| m.tier).sum::<i32>();
+        }
         if self.damage_cap > 0 {
             dmg = dmg.min(self.damage_cap);
         }

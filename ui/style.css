@@ -350,3 +350,51 @@ main {
 .note p { margin: 0; color: var(--ash); font-size: 14px; }
 
 @media (prefers-reduced-motion: reduce) { .scale div { transition: none; } }
+
+/* --- Bob : bouton, tiroir de discussion, commentaire du plan -------------------------- */
+.bob-fab {
+  position: fixed; right: 22px; bottom: 22px; z-index: 20; padding: 10px 18px 10px 12px; border-radius: 999px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.45), 0 0 0 3px rgba(220,177,90,.25); font: 650 15px var(--display);
+}
+.bob-fab svg { width: 30px; height: 30px; color: #2a1a08; }
+body.bob-on .bob-fab { display: none; }
+.bob {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 30; width: min(420px, 100vw);
+  display: flex; flex-direction: column; background: linear-gradient(var(--wood-hi), var(--wood));
+  box-shadow: -1px 0 0 var(--brass-dim), -18px 0 40px rgba(0,0,0,.5);
+}
+.bob header { display: flex; align-items: center; gap: 12px; padding: 16px 18px 12px; border-bottom: 1px solid var(--seam); }
+.bob header h2 { font-size: 22px; color: var(--parchment); }
+.bob header .hint { margin: 0; }
+.bob-mark { width: 44px; height: 44px; color: var(--brass); flex: none; filter: drop-shadow(0 0 10px rgba(220,177,90,.35)); }
+.bob .icon { margin-left: auto; padding: 6px; }
+.bob-setup { margin: 14px 18px 0; padding: 12px 14px; border-radius: var(--r); background: rgba(0,0,0,.25); box-shadow: inset 0 0 0 1px var(--seam); font-size: 14px; }
+.bob-setup p { margin: 0 0 8px; }
+.bob-setup ol { margin: 0 0 10px; padding-left: 20px; color: var(--ash); }
+.bob-setup .bar { height: 8px; border-radius: 4px; background: var(--night); overflow: hidden; }
+.bob-setup .bar i { display: block; height: 100%; width: 0; background: var(--brass); transition: width .3s; }
+.bob-log { flex: 1; overflow-y: auto; list-style: none; margin: 0; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; user-select: text; }
+.bob-log li { max-width: 88%; padding: 9px 12px; border-radius: 12px; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; }
+.bob-log li.from-bob { align-self: flex-start; background: var(--night); box-shadow: inset 0 0 0 1px var(--seam); border-bottom-left-radius: 4px; }
+.bob-log li.from-user { align-self: flex-end; background: rgba(220,177,90,.16); box-shadow: inset 0 0 0 1px var(--brass-dim); border-bottom-right-radius: 4px; }
+.bob-log li.pending::after { content: "▍"; color: var(--brass); margin-left: 2px; }
+.bob-log li.error { color: #ff9b8f; }
+.bob-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 18px 10px; }
+.chip-q { background: transparent; color: var(--ash); box-shadow: inset 0 0 0 1px var(--seam); font-weight: 500; font-size: 13px; padding: 5px 10px; border-radius: 999px; }
+.chip-q:hover { color: var(--parchment); background: rgba(220,177,90,.1); }
+.bob-input { display: flex; gap: 8px; padding: 12px 18px 18px; border-top: 1px solid var(--seam); }
+.bob-input input { flex: 1; font: inherit; color: var(--parchment); background: var(--night); border: 1px solid var(--seam); border-radius: 10px; padding: 10px 12px; user-select: text; }
+.bob-input button { padding: 8px 12px; }
+.bob-input.off { opacity: .45; pointer-events: none; }
+.bob-says { margin: 12px 0 0; padding: 10px 12px 10px 14px; border-radius: 8px; background: rgba(0,0,0,.22); box-shadow: inset 3px 0 0 var(--brass); font: italic 400 15px/1.45 var(--display); color: var(--parchment); }
+.bob-says::before { content: "Bob : "; font-style: normal; font-weight: 700; color: var(--brass); }
+.settings select { font: inherit; color: var(--parchment); background: var(--night); border: 1px solid var(--seam); border-radius: 8px; padding: 7px 10px; }
+.settings .check { display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 14px; white-space: nowrap; }
+
+/* Duo : ordre de passage */
+.duo-order { margin-top: 10px; font-size: 13.5px; color: var(--ash); }
+.duo-order p { margin: 4px 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.duo-order b { color: var(--parchment); font-weight: 600; width: 92px; flex: none; }
+.duo-order span { color: var(--parchment); }
+.duo-order small { color: var(--ash); }
+.duo-order i { font-style: normal; color: var(--brass); }

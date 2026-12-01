@@ -15,8 +15,8 @@ use crate::sim::SimSummary;
 
 pub type SharedBrain = Arc<Mutex<Brain>>;
 
-const VERSION: u32 = 1;
-const FEATURES: usize = 13;
+const VERSION: u32 = 2;
+const FEATURES: usize = 14;
 const MAX_SAMPLES: usize = 5000;
 const MAX_ISSUES: usize = 300;
 /// Exemples avant de comparer le réseau au simulateur
@@ -133,9 +133,10 @@ impl Brain {
     pub fn load(dir: &Path) -> Brain {
         let mut b: Brain = std::fs::read_to_string(dir.join("cerveau.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         if b.version != VERSION {
-            // Format changé : on garde les statistiques, le réseau repart de zéro.
+            // Format changé : on garde les statistiques, le réseau et ses exemples repartent de zéro.
             b.net = None;
             b.net_better = false;
+            b.samples.clear();
             b.version = VERSION;
         }
         b.dir = Some(dir.to_path_buf());
@@ -203,6 +204,7 @@ impl Brain {
             snap.opp_board.len() as f64 / 7.0,
             ((stats(&snap.my_board) - stats(&snap.opp_board)) as f64 / 60.0).tanh(),
             unmodeled.2 as f64 / 2.0,
+            snap.duo.is_some() as u8 as f64,
         ]
     }
 

@@ -1,5 +1,6 @@
 //! Application de bureau : fenêtre, surveillance du log, base de cartes, mises à jour.
 
+mod bob;
 mod cards;
 mod learn;
 mod settings;
@@ -41,6 +42,30 @@ fn set_hearthstone_dir(state: State<AppState>, dir: String) -> Result<bool, Stri
     s.hearthstone_dir = if dir.is_empty() { None } else { Some(dir) };
     s.save(&state.settings_path).map_err(|e| e.to_string())?;
     Ok(found)
+}
+
+#[tauri::command]
+fn bob_status(state: State<AppState>) -> bob::BobStatus {
+    bob::status(&state.settings)
+}
+
+#[tauri::command]
+fn bob_ask(app: AppHandle, state: State<AppState>, question: String, history: Vec<bob::Msg>) -> u64 {
+    bob::ask(app, state.engine.clone(), state.settings.clone(), question, history)
+}
+
+#[tauri::command]
+fn bob_pull(app: AppHandle, model: String) {
+    bob::pull(app, model);
+}
+
+/// Réglages de Bob : modèle et commentaires automatiques.
+#[tauri::command]
+fn bob_settings(state: State<AppState>, model: String, comments: bool) -> Result<(), String> {
+    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
+    s.bob_model = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+    s.bob_comments = comments;
+    s.save(&state.settings_path).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -123,7 +148,11 @@ pub fn run() {
             set_hearthstone_dir,
             app_version,
             check_update,
-            install_update
+            install_update,
+            bob_status,
+            bob_ask,
+            bob_pull,
+            bob_settings
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de l'application");

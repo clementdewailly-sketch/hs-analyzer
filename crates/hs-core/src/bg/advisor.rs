@@ -326,6 +326,7 @@ fn my_side(c: &Ctx, p: &Plan) -> Side {
         hero_power: c.inp.hero_power.clone(),
         hp_sdn: c.inp.hp_sdn,
         turn: c.inp.turn as i32,
+        relay: None,
     }
 }
 

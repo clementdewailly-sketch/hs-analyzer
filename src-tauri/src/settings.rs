@@ -4,11 +4,21 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Dossier d'installation de Hearthstone, si la détection automatique échoue
     pub hearthstone_dir: Option<String>,
+    /// Modèle Ollama utilisé par Bob (défaut : qwen3:8b)
+    pub bob_model: Option<String>,
+    /// Bob commente le plan à chaque tour
+    pub bob_comments: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { hearthstone_dir: None, bob_model: None, bob_comments: true }
+    }
 }
 
 impl Settings {

@@ -29,7 +29,7 @@ fn main() {
             }).collect();
             let hand = (0..rng.gen_range(0..5)).map(|_| fx.make(pool.choose(rng).unwrap())).collect();
             Side { board, tier: rng.gen_range(1..=7), hero_hp: rng.gen_range(1..40), hand, gem_bonus: (rng.gen_range(0..5), rng.gen_range(0..5)),
-                   hero_power: powers.choose(rng).unwrap().to_string(), hp_sdn: [rng.gen_range(0..5),0,0,0], turn: rng.gen_range(1..20) }
+                   hero_power: powers.choose(rng).unwrap().to_string(), hp_sdn: [rng.gen_range(0..5),0,0,0], turn: rng.gen_range(1..20), relay: None }
         };
         let (a, b) = (mk(&mut rng), mk(&mut rng));
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| simulate(&a, &b, &fx, 10, 15, Some(i as u64))));

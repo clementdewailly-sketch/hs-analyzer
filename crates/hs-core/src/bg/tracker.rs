@@ -47,6 +47,10 @@ struct PendingCombat {
     snapshot_taken: bool,
     /// Attaques réelles (ID de cartes)
     attacks: Vec<[String; 2]>,
+    /// Dernière entité existant avant le combat (les copies du Duo viennent après)
+    first_id: u32,
+    /// Mon board au début du combat (en Duo, mon coéquipier peut ensuite l'occuper)
+    my_board: Vec<MinionView>,
 }
 
 pub struct BgTracker {
@@ -334,6 +338,7 @@ impl BgTracker {
                 r.hand = hand;
             }
             let hp_before = self.leaderboard(g).into_iter().map(|(pid, h)| (pid, hero_hp(h))).collect();
+            let my_board = self.board_views(g, g.local_pid.unwrap_or(0));
             self.phase = "combat";
             self.combat = Some(PendingCombat {
                 turn: self.turn,
@@ -342,6 +347,8 @@ impl BgTracker {
                 hero_ready: false,
                 snapshot_taken: false,
                 attacks: Vec::new(),
+                first_id: g.entities.keys().copied().max().unwrap_or(0),
+                my_board,
             });
         } else {
             if self.combat.is_some() {
@@ -387,11 +394,14 @@ impl BgTracker {
         if let Some(pid) = copy.map(|h| h.int("PLAYER_ID")).filter(|p| *p > 0) {
             c.opponent_id = pid;
         }
-        let (turn, opp_id) = (c.turn, c.opponent_id);
+        let (turn, mut opp_id) = (c.turn, c.opponent_id);
         let hp_before = c.hp_before.clone();
+        let (first_id, my_board_start) = (c.first_id, c.my_board.clone());
+        let duo_mode = g.game_type.contains("DUO");
 
-        let my_board = self.board_views(g, g.local_pid.unwrap_or(0));
-        let opp_board = self.board_views(g, dummy);
+        // En Duo, le board local peut déjà être celui du coéquipier : on garde celui du début.
+        let my_board = if duo_mode { my_board_start.clone() } else { self.board_views(g, g.local_pid.unwrap_or(0)) };
+        let mut opp_board = self.board_views(g, dummy);
         let my_hand = self.hand_views(g, g.local_pid.unwrap_or(0));
         let gem_bonus = [self.gem_bonus(g, g.local_pid), self.gem_bonus(g, Some(dummy))];
         let (my_hp, my_tr, opp_hp, opp_tr) = {
@@ -402,7 +412,13 @@ impl BgTracker {
         };
         let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
         let lb = self.leaderboard(g);
-        let mut me = self.my_hero(g).map(|h| self.hero_view(&db, lb.get(&h.int("PLAYER_ID")).copied().unwrap_or(h)));
+        let duo = duo_mode.then(|| self.duo_snapshot(g, &db, first_id, &my_board_start, &lb, &hp_before)).flatten();
+        if let Some(first) = duo.as_ref().and_then(|d| d.theirs.first()) {
+            opp_id = first.player_id;
+            opp_board = first.board.clone();
+        }
+        let local_hero = g.local_pid.and_then(|p| lb.get(&p).copied()).or_else(|| self.my_hero(g));
+        let mut me = local_hero.map(|h| self.hero_view(&db, h));
         let mut opponent = lb.get(&opp_id).map(|h| self.hero_view(&db, h)).or_else(|| copy.map(|h| self.hero_view(&db, h)));
         // Le serveur applique les dégâts tout de suite : on affiche les PV d'avant le combat.
         for h in [me.as_mut(), opponent.as_mut()].into_iter().flatten() {
@@ -422,8 +438,16 @@ impl BgTracker {
             hero_powers: [my_hp, opp_hp],
             trinkets: [my_tr, opp_tr],
             damage_cap: g.game_entity().map_or(0, |e| e.int("BACON_COMBAT_DAMAGE_CAP")),
+            duo,
         };
         self.note_races(&snap.opp_board);
+        // Duo : on retient les boards des deux adversaires (le premier est enregistré plus bas).
+        if let Some(d) = &snap.duo {
+            for f in d.theirs.iter().skip(1).filter(|f| !f.board.is_empty()) {
+                self.note_races(&f.board);
+                self.last_boards.insert(f.player_id, KnownBoard { turn, board: f.board.clone(), hero_power: f.power.clone(), gem_bonus: (0, 0) });
+            }
+        }
         if opp_id > 0 {
             self.last_boards.insert(
                 opp_id,
@@ -437,10 +461,92 @@ impl BgTracker {
         self.finish_combat_with(g, None);
     }
 
+    /// Duo : au début du combat, le jeu crée (mises de côté) des copies des bandes à venir,
+    /// chacune précédée de la copie du héros de son propriétaire ; la copie de mon propre board
+    /// vient en dernier, sans héros. L'ordre de passage est donné par
+    /// BACON_DUO_PLAYER_FIGHTS_FIRST_NEXT_COMBAT sur les héros du classement.
+    fn duo_snapshot(
+        &self,
+        g: &Game,
+        db: &CardDb,
+        first_id: u32,
+        my_board: &[MinionView],
+        lb: &HashMap<i64, &Entity>,
+        hp_before: &HashMap<i64, i64>,
+    ) -> Option<DuoSnapshot> {
+        let local = g.local_pid?;
+        let lp = g.local_player()?;
+        let mate = lp.int("BACON_DUO_TEAMMATE_PLAYER_ID");
+        let (opp, opp_mate) = (lp.int("NEXT_OPPONENT_PLAYER_ID"), lp.int("NEXT_OPPONENT_TEAMMATE_PLAYER_ID"));
+        let mut copies: Vec<&Entity> = g.entities.values().filter(|e| e.id > first_id && e.zone() == "SETASIDE" && e.controller() == local).collect();
+        copies.sort_by_key(|e| e.id);
+        let mut groups: Vec<(i64, Vec<MinionView>, Option<PowerView>)> = Vec::new();
+        for e in copies {
+            match e.cardtype() {
+                "HERO" if e.int("PLAYER_ID") > 0 => groups.push((e.int("PLAYER_ID"), Vec::new(), None)),
+                "HERO_POWER" => {
+                    if let Some(gr) = groups.last_mut().filter(|gr| gr.2.is_none() && gr.1.is_empty()) {
+                        gr.2 = Some(Self::power_view(db, e));
+                    }
+                }
+                "MINION" => {
+                    if let Some(gr) = groups.last_mut() {
+                        gr.1.push(self.minion_view(db, e));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if groups.is_empty() {
+            return None;
+        }
+        // La copie de mon board termine le dernier groupe : on la retire.
+        if let Some(last) = groups.last_mut() {
+            let k = my_board.len();
+            if k > 0 && last.1.len() >= k {
+                let mut tail: Vec<&str> = last.1[last.1.len() - k..].iter().map(|m| m.card_id.as_str()).collect();
+                let mut mine: Vec<&str> = my_board.iter().map(|m| m.card_id.as_str()).collect();
+                tail.sort_unstable();
+                mine.sort_unstable();
+                if tail == mine {
+                    let n = last.1.len() - k;
+                    last.1.truncate(n);
+                }
+            }
+        }
+        let fighter = |pid: i64, board: Vec<MinionView>, power: Option<PowerView>| {
+            let mut hero = lb.get(&pid).map(|h| self.hero_view(db, h));
+            if let (Some(h), Some(hp)) = (hero.as_mut(), hp_before.get(&pid)) {
+                h.hp = *hp;
+            }
+            DuoFighter { player_id: pid, hero, board, power }
+        };
+        let find = |pid: i64| groups.iter().find(|g| g.0 == pid).map(|g| (g.1.clone(), g.2.clone()));
+        let first = |pid: i64| lb.get(&pid).is_some_and(|h| h.int("BACON_DUO_PLAYER_FIGHTS_FIRST_NEXT_COMBAT") == 1);
+        let my_power = self.powers(db, g, local).0;
+        let mut mine = vec![fighter(local, my_board.to_vec(), my_power)];
+        if mate > 0 {
+            let (b, p) = find(mate).unwrap_or_default();
+            mine.push(fighter(mate, b, p));
+        }
+        if mine.len() == 2 && first(mate) && !first(local) {
+            mine.swap(0, 1);
+        }
+        let mut theirs: Vec<DuoFighter> = [opp, opp_mate]
+            .into_iter()
+            .filter(|p| *p > 0)
+            .filter_map(|p| find(p).map(|(b, pw)| fighter(p, b, pw)))
+            .collect();
+        if theirs.len() == 2 && first(theirs[1].player_id) && !first(theirs[0].player_id) {
+            theirs.swap(0, 1);
+        }
+        (!theirs.is_empty()).then_some(DuoSnapshot { mine, theirs })
+    }
+
     fn finish_combat_with(&mut self, g: &Game, forced: Option<Outcome>) {
         let Some(c) = self.combat.take() else { return };
         let lb = self.leaderboard(g);
-        let my_pid = self.my_hero(g).map_or(0, |h| h.int("PLAYER_ID"));
+        let my_pid = g.local_pid.unwrap_or_else(|| self.my_hero(g).map_or(0, |h| h.int("PLAYER_ID")));
         let hp_now = |pid: i64| lb.get(&pid).map(|h| hero_hp(h));
         let lost = match (c.hp_before.get(&my_pid), hp_now(my_pid)) {
             (Some(b), Some(n)) => b - n,

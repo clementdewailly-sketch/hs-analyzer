@@ -418,7 +418,12 @@ impl Effects {
     /// Copie préparée d'un camp (évite de refaire les recherches à chaque combat).
     pub fn prepare_side(&self, s: &Side) -> Side {
         let prep = |m: &Minion| if m.prepared { m.clone() } else { self.prepare(m.clone()) };
-        Side { board: s.board.iter().map(prep).collect(), hand: s.hand.iter().map(prep).collect(), ..s.clone() }
+        Side {
+            board: s.board.iter().map(prep).collect(),
+            hand: s.hand.iter().map(prep).collect(),
+            relay: s.relay.as_ref().map(|r| Box::new(self.prepare_side(r))),
+            ..s.clone()
+        }
     }
 
     pub fn base_id<'b>(&'b self, id: &'b str) -> &'b str {

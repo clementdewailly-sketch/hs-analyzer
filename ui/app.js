@@ -108,6 +108,7 @@ function render(p) {
   $("side").dataset.phase = s.phase;
   renderHeroes(s, find("ai", "heroes"));
   renderPlan(s, adv);
+  bobComment(s, adv);
   renderFight(s, fight, fighting);
   renderNext(s, find("combat_sim", "preview"));
   renderOdds(s, find("tavern", "odds"));
@@ -267,6 +268,7 @@ function renderFight(s, fight, fighting) {
     el.textContent = `Résultat : ${RES_LABEL[res].toLowerCase()}${fight.data.damage ? `, ${fight.data.damage} dégâts` : ""}`;
     el.className = "outcome " + res;
   }
+  renderDuoOrder(fight.data.duo);
   $("fight-text").textContent = fight.text;
   $("fight-text").className = "card-text" + (fight.level === "danger" ? " danger" : "");
 }
@@ -321,6 +323,16 @@ function renderHistory(s, accuracy, fighting) {
   $("accuracy").textContent = accuracy && !fighting ? accuracy.text : "";
 }
 
+function renderDuoOrder(duo) {
+  if (!duo) {
+    setHTML($("fight-duo"), "");
+    return;
+  }
+  const me = last && last.state && last.state.me ? last.state.me.player_id : -1;
+  const team = (list) => list.map((f) => `<span>${f.player_id === me ? "Toi" : esc(f.hero ? f.hero.name : "?")} <small>(${f.board.length})</small></span>`).join(`<i>puis</i>`);
+  setHTML($("fight-duo"), `<p><b>Ton équipe</b>${team(duo.mine)}</p><p><b>En face</b>${team(duo.theirs)}</p>`);
+}
+
 function renderHeroes(s, adv) {
   const hc = s.hero_choice;
   show($("card-heroes"), !!hc);
@@ -350,7 +362,7 @@ function renderAi(ai, idle) {
     : ai.samples < ai.min_samples
       ? ` Réseau de neurones en apprentissage (${ai.samples} / ${ai.min_samples} combats).`
       : " Son réseau de neurones ne fait pas encore mieux que le simulateur : il continue d'apprendre.";
-  $("idle-ai").textContent = `Le Tavernier, l'IA locale : ${learned}${acc}`;
+  $("idle-ai").textContent = `Bob, ton IA locale : ${learned}${acc}`;
   show($("card-ai"), !idle);
   $("ai-status").textContent = learned + acc + net;
   setHTML($("ai-issues"), (ai.issues || []).map((i) =>
@@ -358,6 +370,146 @@ function renderAi(ai, idle) {
   const more = ai.issue_count > (ai.issues || []).length ? `${ai.issue_count} problèmes au total. ` : "";
   $("ai-report").textContent = ai.report ? `${more}Rapport complet : ${ai.report}` : "";
 }
+
+// --- Bob, l'assistant conversationnel (modèle local via Ollama) -----------------------
+const bob = { status: null, log: [], current: null, comment: { turn: -1, id: null, text: "" }, pulling: false };
+const BOB_CHIPS = ["Qu'est-ce que j'achète ?", "Je monte de niveau ?", "Pourquoi j'ai perdu ce combat ?", "Comment se passe ma partie ?", "Quel héros je prends ?"];
+
+async function bobRefresh() {
+  try {
+    bob.status = await invoke("bob_status");
+  } catch {
+    bob.status = null;
+  }
+  renderBobSetup();
+}
+
+function renderBobSetup() {
+  const st = bob.status;
+  const box = $("bob-setup");
+  const ready = st && st.running && st.ready;
+  show(box, !ready);
+  $("bob-form").classList.toggle("off", !ready);
+  if (ready) return;
+  if (!st || !st.running) {
+    setHTML(box, `<p><b>Pour que je cause, il me faut Ollama</b>, gratuit, qui me fait tourner sur ta carte graphique.</p>
+      <ol><li>Installe-le depuis <code>ollama.com</code>.</li><li>Il démarre tout seul avec Windows.</li><li>Reviens ici et clique sur Vérifier.</li></ol>
+      <button type="button" data-bob="check">Vérifier</button>`);
+  } else if (bob.pulling) {
+    setHTML(box, `<p>Je télécharge ma cervelle (${esc(st.model)})…</p><div class="bar"><i id="bob-pull-bar"></i></div><p class="hint" id="bob-pull-text"></p>`);
+  } else {
+    setHTML(box, `<p><b>Ollama est prêt.</b> Il me manque ma cervelle : le modèle ${esc(st.model)} (${st.model.startsWith("qwen3") ? "environ 5 Go" : "environ 14 Go"}).</p>
+      <button type="button" data-bob="pull">Installer ${esc(st.model)}</button>`);
+  }
+}
+
+function renderBobLog() {
+  setHTML($("bob-log"), bob.log.map((m) => `<li class="from-${m.role}${m.pending ? " pending" : ""}${m.error ? " error" : ""}">${esc(m.content) || (m.pending ? "…" : "")}</li>`).join(""));
+  $("bob-log").scrollTop = $("bob-log").scrollHeight;
+  setHTML($("bob-chips"), BOB_CHIPS.map((c) => `<button type="button" class="chip-q">${esc(c)}</button>`).join(""));
+}
+
+async function bobAsk(question) {
+  if (!question.trim() || bob.current) return;
+  const history = bob.log.filter((m) => !m.error).map((m) => ({ role: m.role === "bob" ? "assistant" : "user", content: m.content }));
+  bob.log.push({ role: "user", content: question });
+  const answer = { role: "bob", content: "", pending: true };
+  bob.log.push(answer);
+  renderBobLog();
+  try {
+    bob.current = { id: await invoke("bob_ask", { question, history }), msg: answer };
+  } catch (e) {
+    Object.assign(answer, { content: `Je n'arrive pas à répondre : ${e}`, pending: false, error: true });
+    renderBobLog();
+  }
+}
+
+/** Le mot de Bob sur le plan du tour (une fois par tour, si Bob est prêt). */
+async function bobComment(s, adv) {
+  const el = $("plan-bob");
+  const st = bob.status;
+  if (s.turn !== bob.comment.turn) {
+    bob.comment.text = "";
+    show(el, false);
+  }
+  if (!st || !st.ready || !st.comments || s.phase !== "shop" || bob.comment.turn === s.turn) return;
+  const plan = adv.find((a) => a.plugin === "tavern" && a.key === "plan");
+  const odds = adv.find((a) => a.plugin === "tavern" && a.key === "odds");
+  if (!plan || plan.data.rec.turn !== s.turn || (odds && odds.ts > plan.ts)) return;
+  bob.comment.turn = s.turn;
+  try {
+    bob.comment.id = await invoke("bob_ask", { question: "En une ou deux phrases, avec ton style, dis-moi quoi faire ce tour-ci en t'appuyant sur le plan conseillé.", history: [] });
+  } catch {
+    bob.comment.id = null;
+  }
+}
+
+function onBob(p) {
+  if (p.id === bob.comment.id) {
+    if (p.error) return;
+    bob.comment.text += p.delta;
+    $("plan-bob").textContent = bob.comment.text.trim();
+    show($("plan-bob"), !!bob.comment.text.trim());
+    return;
+  }
+  if (!bob.current || p.id !== bob.current.id) return;
+  const m = bob.current.msg;
+  m.content += p.delta;
+  if (p.error) Object.assign(m, { content: p.error, error: true });
+  if (p.done) {
+    m.pending = false;
+    m.content = m.content.trim();
+    bob.current = null;
+  }
+  renderBobLog();
+}
+
+function onBobPull(p) {
+  const bar = $("bob-pull-bar");
+  if (bar && p.total) bar.style.width = `${Math.round((p.completed || 0) / p.total * 100)}%`;
+  const t = $("bob-pull-text");
+  if (t) t.textContent = p.error ? `Échec : ${p.error}` : p.status || "";
+  if (p.done || p.error) {
+    bob.pulling = false;
+    bobRefresh();
+  }
+}
+
+function bobToggle(open) {
+  show($("bob"), open);
+  $("bob-open").setAttribute("aria-expanded", String(open));
+  document.body.classList.toggle("bob-on", open);
+  if (open) {
+    bobRefresh();
+    renderBobLog();
+    setTimeout(() => $("bob-q").focus(), 50);
+  }
+}
+$("bob-open").addEventListener("click", () => bobToggle($("bob").hidden));
+$("bob-close").addEventListener("click", () => bobToggle(false));
+$("bob-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("bob-q").value;
+  $("bob-q").value = "";
+  bobAsk(q);
+});
+$("bob-chips").addEventListener("click", (e) => {
+  const b = e.target.closest(".chip-q");
+  if (b) bobAsk(b.textContent);
+});
+$("bob-setup").addEventListener("click", async (e) => {
+  const what = e.target.closest("[data-bob]") && e.target.closest("[data-bob]").dataset.bob;
+  if (what === "check") bobRefresh();
+  if (what === "pull" && bob.status) {
+    bob.pulling = true;
+    renderBobSetup();
+    invoke("bob_pull", { model: bob.status.model }).catch(() => { bob.pulling = false; renderBobSetup(); });
+  }
+});
+$("bob-save").addEventListener("click", async () => {
+  await invoke("bob_settings", { model: $("bob-model").value, comments: $("bob-comments").checked }).catch(() => {});
+  bobRefresh();
+});
 
 // --- Réglages -----------------------------------------------------------------------
 $("settings-btn").addEventListener("click", () => {
@@ -405,8 +557,16 @@ async function start() {
     return;
   }
   await TAURI.event.listen("payload", (e) => render(e.payload));
+  await TAURI.event.listen("bob", (e) => onBob(e.payload));
+  await TAURI.event.listen("bob-pull", (e) => onBobPull(e.payload));
+  bobRefresh();
+  setInterval(bobRefresh, 60000);
   render(await invoke("get_payload"));
-  invoke("get_settings").then((s) => { $("hs-dir").value = s.hearthstone_dir || ""; });
+  invoke("get_settings").then((s) => {
+    $("hs-dir").value = s.hearthstone_dir || "";
+    $("bob-model").value = s.bob_model || "qwen3:8b";
+    $("bob-comments").checked = s.bob_comments !== false;
+  });
   invoke("app_version").then((v) => { $("version").textContent = v; });
   checkUpdate();
   setInterval(checkUpdate, 6 * 3600 * 1000);

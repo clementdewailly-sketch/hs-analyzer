@@ -52,6 +52,7 @@ fn flags_an_impossible_combat_and_survives_a_restart() {
         hero_powers: [None, None],
         trinkets: [vec![], vec![]],
         damage_cap: 0,
+        duo: None,
     };
     let lost = CombatOutcome { turn: 5, result: Outcome::Loss, damage: 4, opponent_id: 2 };
     b.observe_combat(&pred, &snap, &lost, (0, 0, 0), &[]);

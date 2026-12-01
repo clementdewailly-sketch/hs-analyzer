@@ -453,3 +453,28 @@ fn resilient_takes_half_damage_when_attacked() {
     c.attack(1, b, None);
     assert!(c.boards[1].is_empty());
 }
+
+#[test]
+fn duo_teammate_takes_over_and_dogpiles() {
+    let fx = Effects::new();
+    // Mon premier joueur (un 1/1) tombe face à un 3/3 ; mon coéquipier (un 10/10) finit le combat.
+    let mut me = side(vec![m(1, 1)], 1);
+    me.relay = Some(Box::new(side(vec![m(10, 10)], 2)));
+    let opp = side(vec![m(3, 3)], 1);
+    let r = simulate(&me, &opp, &fx, 200, 0, Some(1));
+    assert_eq!(r.win, 1.0, "le coéquipier doit gagner : {r:?}");
+    // Si mon premier joueur gagne seul, le coéquipier ajoute ses dégâts (niveau + serviteurs).
+    let mut me = side(vec![m(10, 10)], 1);
+    me.relay = Some(Box::new(side(vec![m(1, 1), m(1, 1)], 3)));
+    let opp = side(vec![m(1, 1)], 1);
+    let r = simulate(&me, &opp, &fx, 200, 0, Some(2));
+    assert_eq!(r.win, 1.0);
+    // 1 (mon niveau) + 1 (mon serviteur) + 3 (niveau du coéquipier) + 2 (ses deux serviteurs)
+    assert!((r.avg_damage_dealt - 7.0).abs() < 1e-9, "{}", r.avg_damage_dealt);
+    // Le camp adverse a aussi un relais : il faut battre les deux bandes
+    let mut opp = side(vec![m(1, 1)], 1);
+    opp.relay = Some(Box::new(side(vec![m(50, 50)], 1)));
+    let me = side(vec![m(10, 10)], 1);
+    let r = simulate(&me, &opp, &fx, 200, 0, Some(3));
+    assert_eq!(r.loss, 1.0);
+}

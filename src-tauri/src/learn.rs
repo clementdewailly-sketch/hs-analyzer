@@ -1,5 +1,6 @@
 //! Apprentissage en tâche de fond : l'IA rejoue les anciens journaux de Hearthstone qu'elle
-//! n'a pas encore vus. La session en cours est apprise en direct par le moteur principal.
+//! n'a pas encore vus, puis repasse toutes les 10 minutes (une session qui vient de se
+//! terminer devient un ancien journal). La session en cours est apprise en direct.
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
@@ -21,12 +22,21 @@ pub fn spawn(cards: Arc<RwLock<CardDb>>, brain: SharedBrain, settings: Arc<RwLoc
             }
             std::thread::sleep(Duration::from_secs(1));
         }
+        loop {
+            learn_once(&cards, &brain, &settings);
+            std::thread::sleep(Duration::from_secs(600));
+        }
+    });
+}
+
+fn learn_once(cards: &Arc<RwLock<CardDb>>, brain: &SharedBrain, settings: &Arc<RwLock<Settings>>) {
+    {
         let dirs = settings.read().unwrap_or_else(|e| e.into_inner()).install_dirs();
         let mut logs = all_power_logs(&dirs);
         logs.pop(); // le plus récent est la session suivie en direct
         for (path, modified) in logs {
-            // Un journal encore en cours d'écriture sera appris en direct.
-            if SystemTime::now().duration_since(modified).unwrap_or_default() < Duration::from_secs(300) {
+            // Un journal modifié il y a moins d'une minute est peut-être encore ouvert.
+            if SystemTime::now().duration_since(modified).unwrap_or_default() < Duration::from_secs(60) {
                 continue;
             }
             let key = path.display().to_string();
@@ -58,5 +68,5 @@ pub fn spawn(cards: Arc<RwLock<CardDb>>, brain: SharedBrain, settings: Arc<RwLoc
             log::info!("IA : {} combats appris de {key}", b.combats - before);
             b.save();
         }
-    });
+    }
 }

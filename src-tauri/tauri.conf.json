@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Analyseur Battlegrounds",
+        "title": "Bob's Blessing",
         "width": 1280,
         "height": 880,
         "minWidth": 860,
@@ -27,7 +27,7 @@
     "targets": ["nsis"],
     "createUpdaterArtifacts": true,
     "category": "Game",
-    "shortDescription": "Analyse en temps réel des parties de Hearthstone Battlegrounds",
+    "shortDescription": "Bob's Blessing : analyse et conseils en temps réel pour Hearthstone Battlegrounds",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "windows": {
       "nsis": { "languages": ["French"], "installMode": "currentUser" }
