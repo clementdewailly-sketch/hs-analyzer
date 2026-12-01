@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use super::defaults;
-use super::engine::{Combat, Minion};
+use super::engine::{Combat, Minion, Side};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Fx {
@@ -98,6 +98,8 @@ pub enum Fx {
     DevoutHellcaller,
     ScarletSurvivor,
     GeomagusRoogug,
+    /// Jeton Scarabée (reçoit les bonus « Scarabées » de la partie)
+    Beetle,
 }
 
 use Fx::*;
@@ -291,6 +293,7 @@ const TABLE: &[(&str, Fx)] = &[
     ("BGDUO_125", Neutral),
     // Jetons
     ("BG19_010", SewerRat),
+    ("BG28_603t", Beetle),
     ("BG25_010t", Neutral),
 ];
 
@@ -321,7 +324,7 @@ pub struct CardBase {
     pub atk: i32,
     pub hp: i32,
     pub tier: i32,
-    pub races: Vec<String>,
+    pub races: u16,
     pub flags: u32,
 }
 
@@ -336,8 +339,11 @@ const F_RALLY: u32 = 128;
 const F_POOL: u32 = 256;
 const F_STEALTH: u32 = 512;
 const F_MEGA_WF: u32 = 1024;
+/// Serviteur exclusif au mode Duo (absent du pool en solo)
+pub const F_DUO: u32 = 2048;
 
 pub struct Effects {
+    protos: HashMap<String, Minion>,
     table: HashMap<&'static str, Fx>,
     pub golden_to_base: HashMap<String, String>,
     pub cards: HashMap<String, CardBase>,
@@ -355,6 +361,7 @@ impl Default for Effects {
 impl Effects {
     pub fn new() -> Self {
         let mut fx = Effects {
+            protos: HashMap::new(),
             table: TABLE.iter().copied().chain(NO_COMBAT_EFFECT.iter().map(|id| (*id, Neutral))).collect(),
             golden_to_base: defaults::GOLDEN.iter().map(|(g, b)| (g.to_string(), b.to_string())).collect(),
             cards: HashMap::new(),
@@ -362,14 +369,28 @@ impl Effects {
             dr_pool: Vec::new(),
         };
         for (id, atk, hp, tier, races, flags) in defaults::MINIONS {
-            let races = races.split(',').filter(|r| !r.is_empty()).map(String::from).collect();
+            let races = super::engine::race_bits(&races.split(',').collect::<Vec<_>>());
             fx.cards.insert(id.to_string(), CardBase { atk: *atk, hp: *hp, tier: *tier, races, flags: *flags });
             if flags & F_POOL != 0 && flags & F_DR != 0 {
                 fx.dr_pool.push(id.to_string());
             }
         }
         fx.dr_pool.sort();
+        fx.build_protos();
         fx
+    }
+
+    /// Prépare une fois pour toutes un exemplaire de chaque carte (invocations rapides).
+    fn build_protos(&mut self) {
+        let ids: Vec<String> = self.cards.keys().cloned().collect();
+        let protos = ids.iter().map(|id| (id.clone(), self.make_uncached(id))).collect();
+        self.protos = protos;
+    }
+
+    /// Copie préparée d'un camp (évite de refaire les recherches à chaque combat).
+    pub fn prepare_side(&self, s: &Side) -> Side {
+        let prep = |m: &Minion| if m.prepared { m.clone() } else { self.prepare(m.clone()) };
+        Side { board: s.board.iter().map(prep).collect(), hand: s.hand.iter().map(prep).collect(), ..s.clone() }
     }
 
     pub fn base_id<'b>(&'b self, id: &'b str) -> &'b str {
@@ -398,6 +419,14 @@ impl Effects {
         ids.choose(rng).map(|s| s.to_string())
     }
 
+    /// Serviteurs du pool solo (cartes normales, jetons et dorées exclus).
+    pub fn pool_minions(&self) -> impl Iterator<Item = (&str, &CardBase)> {
+        self.cards
+            .iter()
+            .filter(|(id, c)| c.flags & F_POOL != 0 && c.flags & F_DUO == 0 && !id.starts_with("BGDUO") && !self.golden_to_base.contains_key(*id))
+            .map(|(id, c)| (id.as_str(), c))
+    }
+
     pub fn has_cleave(&self, id: &str) -> bool {
         self.fx_of(id) == BladeCollector
     }
@@ -418,13 +447,14 @@ impl Effects {
 
     /// Complète un serviteur : effet, valeurs par défaut, mots-clés liés à l'effet.
     pub fn prepare(&self, mut m: Minion) -> Minion {
+        m.prepared = true;
         m.fx = self.fx_of(&m.card_id);
         if m.sdn == [0; 4] {
-            if let Some(v) = self.sdn.get(m.card_id.as_str()) {
+            if let Some(v) = self.sdn.get(&*m.card_id) {
                 m.sdn = *v;
             }
         }
-        let flags = self.cards.get(&m.card_id).map_or(0, |c| c.flags);
+        let flags = self.cards.get(&*m.card_id).map_or(0, |c| c.flags);
         m.has_dr = flags & F_DR != 0 || is_deathrattle(m.fx);
         m.rally = m.rally || flags & F_RALLY != 0 || is_rally(m.fx);
         if m.fx == BladeCollector {
@@ -444,12 +474,19 @@ impl Effects {
 
     /// Serviteur neuf d'après les données de la carte.
     pub fn make(&self, id: &str) -> Minion {
+        match self.protos.get(id) {
+            Some(m) => m.clone(),
+            None => self.make_uncached(id),
+        }
+    }
+
+    fn make_uncached(&self, id: &str) -> Minion {
         let mut m = Minion::new(id, 0, 0);
         if let Some(c) = self.cards.get(id) {
             m.atk = c.atk;
             m.hp = c.hp;
             m.tier = c.tier;
-            m.races = c.races.clone();
+            m.races = c.races;
             m.taunt = c.flags & F_TAUNT != 0;
             m.divine_shield = c.flags & F_DS != 0;
             m.reborn = c.flags & F_REBORN != 0;
@@ -480,9 +517,13 @@ impl Effects {
         for (g, b) in golden_to_base {
             self.golden_to_base.insert(g.clone(), b.clone());
         }
-        for (id, c) in cards {
+        for (id, mut c) in cards {
+            // HearthstoneJSON ne marque pas les exclusivités Duo : on garde celles des données du
+            // jeu, ainsi que l'appartenance au pool si la base téléchargée l'omet.
+            c.flags |= self.cards.get(&id).map_or(0, |o| o.flags & (F_DUO | F_POOL));
             self.cards.insert(id, c);
         }
+        self.build_protos();
     }
 }
 
@@ -546,8 +587,35 @@ fn v(m: &Minion, i: usize, fallback: i32) -> i32 {
     }
 }
 
-fn snapshot(c: &Combat, side: usize) -> Vec<(u32, Fx)> {
-    c.boards[side].iter().filter(|m| m.alive()).map(|m| (m.uid, m.fx)).collect()
+/// Serviteurs vivants à effet actif d'un camp, copiés sur la pile (pas d'allocation).
+pub struct Snap {
+    items: [(u32, Fx); 8],
+    len: usize,
+}
+
+impl IntoIterator for Snap {
+    type Item = (u32, Fx);
+    type IntoIter = std::iter::Take<std::array::IntoIter<(u32, Fx), 8>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter().take(self.len)
+    }
+}
+
+fn snapshot(c: &Combat, side: usize) -> Snap {
+    let mut s = Snap { items: [(0, Unknown); 8], len: 0 };
+    for m in c.boards[side].iter() {
+        if m.alive() && !matches!(m.fx, Unknown | Neutral | Beetle) && s.len < 8 {
+            s.items[s.len] = (m.uid, m.fx);
+            s.len += 1;
+        }
+    }
+    s
+}
+
+/// Types présents sur un board (sans « ALL »).
+fn present_races(c: &Combat, side: usize) -> Vec<&'static str> {
+    let bits = c.boards[side].iter().fold(0u16, |a, m| a | m.races);
+    super::engine::RACES.iter().enumerate().filter(|(i, r)| bits & (1 << i) != 0 && **r != "ALL").map(|(_, r)| *r).collect()
 }
 
 fn buff_all(c: &mut Combat, side: usize, f: impl Fn(&Minion) -> bool, atk: i32, hp: i32) {
@@ -736,11 +804,9 @@ pub fn rally(c: &mut Combat, side: usize, a: u32, t: u32) {
         }
         LastOneStanding => {
             for _ in 0..m.g() {
-                let mut races: Vec<String> = c.boards[side].iter().flat_map(|x| x.races.clone()).filter(|r| r != "ALL").collect();
-                races.sort();
-                races.dedup();
+                let races: Vec<&'static str> = present_races(c, side);
                 for r in races {
-                    if let Some(u) = c.random_where(side, |x| x.is_race(&r)) {
+                    if let Some(u) = c.random_where(side, |x| x.is_race(r)) {
                         c.buff(side, u, v(&m, 0, 1), v(&m, 1, 1));
                     }
                 }
@@ -839,7 +905,7 @@ pub fn after_attack(c: &mut Combat, side: usize, a: u32, killed: bool, excess: i
                 let (ba, bh) = (v(&f, 2, 1), v(&f, 3, 1));
                 c.sides[side].beetle_bonus.0 += ba;
                 c.sides[side].beetle_bonus.1 += bh;
-                buff_all(c, side, |x| x.card_id.starts_with("BG28_603t"), ba, bh);
+                buff_all(c, side, |x| x.fx == Beetle, ba, bh);
             }
             Deathstrider if was_rally => {
                 let left = c.boards[side].iter().find(|x| x.alive() && x.has_dr).cloned();
@@ -916,7 +982,7 @@ pub fn deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool 
             let (ba, bh) = (v(m, 2, 1), v(m, 3, 1));
             c.sides[side].beetle_bonus.0 += ba;
             c.sides[side].beetle_bonus.1 += bh;
-            buff_all(c, side, |x| x.card_id.starts_with("BG28_603t"), ba, bh);
+            buff_all(c, side, |x| x.fx == Beetle, ba, bh);
             summon_n(c, side, pos, "BG28_603t", v(m, 0, 2), v(m, 1, 2), g)
         }
         UnderrotSpawn => {
@@ -1221,11 +1287,8 @@ pub fn hero_start_of_combat(c: &mut Combat, first: usize) {
             }
             HeroFx::WaxWarband => {
                 let k = if sdn[2] > 0 { sdn[2] } else { 1 };
-                let mut races: Vec<String> = c.boards[side].iter().flat_map(|x| x.races.clone()).filter(|r| r != "ALL").collect();
-                races.sort();
-                races.dedup();
-                for r in races {
-                    if let Some(u) = c.random_where(side, |x| x.is_race(&r)) {
+                for r in present_races(c, side) {
+                    if let Some(u) = c.random_where(side, |x| x.is_race(r)) {
                         c.buff(side, u, k, k);
                     }
                 }
@@ -1286,7 +1349,7 @@ pub fn hero_when_space(c: &mut Combat) {
 
 pub fn hero_on_friendly_death(c: &mut Combat, side: usize, dead: &Minion) {
     // Phylactère : le serviteur marqué donne ses stats aux autres
-    if dead.stash.iter().any(|m| m.card_id == "BG20_HERO_282p_marker") {
+    if dead.stash.iter().any(|m| &*m.card_id == "BG20_HERO_282p_marker") {
         buff_all(c, side, |_| true, dead.atk, dead.hp.max(1));
     }
     if c.sides[side].hero == HeroFx::Broodmother {

@@ -108,7 +108,7 @@ pub trait Listener {
     fn on_game_start(&mut self, _g: &Game) {}
     fn on_entity(&mut self, _g: &Game, _id: u32) {}
     fn on_tag(&mut self, _g: &Game, _id: u32, _tag: &str, _old: Option<&Val>, _new: &Val) {}
-    fn on_block_start(&mut self, _g: &Game, _block_type: &str, _entity: Option<u32>) {}
+    fn on_block_start(&mut self, _g: &Game, _block_type: &str, _entity: Option<u32>, _target: Option<u32>) {}
     fn on_block_end(&mut self, _g: &Game) {}
 }
 
@@ -330,7 +330,12 @@ impl Parser {
                 .strip_prefix("Entity=")
                 .and_then(|r| r.split_once(" EffectCardId=").map(|(e, _)| e))
                 .and_then(|r| self.resolve(r));
-            l.on_block_start(self.game.as_ref().unwrap(), bt, ent);
+            let target = rest
+                .split_once(" Target=")
+                .map(|(_, t)| t.split_once(" SubOption=").map_or(t, |(t, _)| t))
+                .filter(|t| *t != "0")
+                .and_then(|t| self.resolve(t));
+            l.on_block_start(self.game.as_ref().unwrap(), bt, ent, target);
             return;
         }
 

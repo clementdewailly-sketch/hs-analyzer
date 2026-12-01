@@ -13,10 +13,12 @@
 //! Les effets propres aux cartes sont dans `effects.rs` ; ce fichier ne contient que les règles
 //! génériques et les outils qu'utilisent les effets.
 
+use std::sync::Arc;
+
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::effects::{self, Effects, Fx};
 
@@ -24,9 +26,22 @@ pub const MAX_BOARD: usize = 7;
 const MAX_ATTACKS: u32 = 300;
 const MAX_DEPTH: u32 = 30;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Types de serviteurs, un bit chacun (ALL = tous les types).
+pub const RACES: [&str; 12] =
+    ["BEAST", "DEMON", "DRAGON", "ELEMENTAL", "MECHANICAL", "MURLOC", "NAGA", "PIRATE", "QUILBOAR", "UNDEAD", "ABERRATION", "ALL"];
+const ALL_BIT: u16 = 1 << 11;
+
+pub fn race_bit(race: &str) -> u16 {
+    RACES.iter().position(|r| *r == race).map_or(0, |i| 1 << i)
+}
+
+pub fn race_bits<S: AsRef<str>>(races: &[S]) -> u16 {
+    races.iter().fold(0, |acc, r| acc | race_bit(r.as_ref()))
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Minion {
-    pub card_id: String,
+    pub card_id: Arc<str>,
     pub atk: i32,
     pub hp: i32,
     pub tier: i32,
@@ -42,31 +57,25 @@ pub struct Minion {
     pub cleave: bool,
     /// Possède un effet de Ralliement (déclenché quand il attaque)
     pub rally: bool,
-    pub races: Vec<String>,
+    /// Types (bits de `RACES`)
+    pub races: u16,
     /// Valeurs dynamiques de la carte ({0}..{3} du texte), lues dans le log
     pub sdn: [i32; 4],
     // --- état de combat ----------------------------------------------------------
-    #[serde(skip)]
     pub fx: Fx,
-    #[serde(skip)]
+    /// Effet, valeurs par défaut et mots-clés déjà complétés (`Effects::prepare`)
+    pub prepared: bool,
     pub uid: u32,
-    #[serde(skip)]
     pub attacked: bool,
-    #[serde(skip)]
     pub dead: bool,
-    #[serde(skip)]
     pub killed_by: Option<u32>,
     /// Progression de Vengeance (morts alliées depuis le dernier déclenchement)
-    #[serde(skip)]
     pub avenge: i32,
     /// Compteur d'utilisations propre à l'effet (ex. Kodo : 3 fois par combat)
-    #[serde(skip)]
     pub uses: i32,
     /// Serviteurs mémorisés par l'effet (ex. Récupérateur cousu : copies à réinvoquer)
-    #[serde(skip)]
     pub stash: Vec<Minion>,
     /// Possède un râle d'agonie (compte pour les effets « râles déclenchés »)
-    #[serde(skip)]
     pub has_dr: bool,
 }
 
@@ -75,7 +84,11 @@ impl Minion {
         Minion { card_id: card_id.into(), atk, hp, tier: 1, windfury: 1, ..Default::default() }
     }
     pub fn is_race(&self, race: &str) -> bool {
-        self.races.iter().any(|r| r == race || r == "ALL")
+        self.races & (race_bit(race) | ALL_BIT) != 0 && race_bit(race) != 0
+    }
+    /// Types du serviteur, sans « ALL ».
+    pub fn race_list(&self) -> impl Iterator<Item = &'static str> + '_ {
+        RACES.iter().enumerate().filter(move |(i, r)| self.races & (1 << i) != 0 && **r != "ALL").map(|(_, r)| *r)
     }
     pub fn alive(&self) -> bool {
         !self.dead && self.hp > 0
@@ -163,7 +176,7 @@ impl<'a> Combat<'a> {
         for (s, side) in [me, opp].into_iter().enumerate() {
             c.sides[s] = SideState {
                 tier: side.tier,
-                hand: side.hand.iter().map(|m| fx.prepare(m.clone())).collect(),
+                hand: side.hand.iter().map(|m| if m.prepared { m.clone() } else { fx.prepare(m.clone()) }).collect(),
                 gem: (1 + side.gem_bonus.0, 1 + side.gem_bonus.1),
                 hero: effects::hero_fx(&side.hero_power),
                 hp_sdn: if side.hp_sdn == [0; 4] { fx.sdn_of(&side.hero_power) } else { side.hp_sdn },
@@ -171,7 +184,8 @@ impl<'a> Combat<'a> {
                 ..Default::default()
             };
             for m in &side.board {
-                let m = c.fresh(fx.prepare(m.clone()));
+                let m = if m.prepared { m.clone() } else { fx.prepare(m.clone()) };
+                let m = c.fresh(m);
                 c.boards[s].push(m);
             }
         }
@@ -253,7 +267,7 @@ impl<'a> Combat<'a> {
         if self.boards[side].len() >= MAX_BOARD {
             return None;
         }
-        let m = self.fx.prepare(m);
+        let m = if m.prepared { m } else { self.fx.prepare(m) };
         let mut m = self.fresh(m);
         let st = &self.sides[side];
         if m.is_race("BEAST") {
@@ -263,7 +277,7 @@ impl<'a> Combat<'a> {
         if m.is_race("UNDEAD") {
             m.atk += st.undead_atk;
         }
-        if m.card_id.starts_with("BG28_603t") {
+        if m.fx == Fx::Beetle {
             m.atk += st.beetle_bonus.0;
             m.hp += st.beetle_bonus.1;
         }
@@ -466,6 +480,9 @@ impl<'a> Combat<'a> {
         }
         self.depth += 1;
         for _ in 0..60 {
+            if !self.boards.iter().flatten().any(|m| m.hp <= 0 || m.dead) {
+                break;
+            }
             let mut dying: Vec<(usize, usize, Minion)> = Vec::new();
             for side in 0..2 {
                 let mut removed = 0;
@@ -548,48 +565,103 @@ pub struct SimSummary {
     pub micros: u64,
 }
 
-pub fn simulate(me: &Side, opp: &Side, fx: &Effects, runs: u32, damage_cap: i32, seed: Option<u64>) -> SimSummary {
-    let t0 = std::time::Instant::now();
-    let mut rng = match seed {
-        Some(s) => SmallRng::seed_from_u64(s),
-        None => SmallRng::from_entropy(),
-    };
-    let (mut w, mut t, mut l) = (0u32, 0u32, 0u32);
-    let (mut dealt, mut taken) = (0i64, 0i64);
-    let (mut lethal_me, mut lethal_opp) = (0u32, 0u32);
-    let mut dist = std::collections::BTreeMap::<i32, u32>::new();
+/// Comptes bruts d'une série de combats (additionnables entre threads).
+#[derive(Default)]
+struct Tally {
+    w: u32,
+    t: u32,
+    l: u32,
+    dealt: i64,
+    taken: i64,
+    lethal_me: u32,
+    lethal_opp: u32,
+    dist: std::collections::BTreeMap<i32, u32>,
+}
+
+impl Tally {
+    fn add(&mut self, o: Tally) {
+        self.w += o.w;
+        self.t += o.t;
+        self.l += o.l;
+        self.dealt += o.dealt;
+        self.taken += o.taken;
+        self.lethal_me += o.lethal_me;
+        self.lethal_opp += o.lethal_opp;
+        for (k, v) in o.dist {
+            *self.dist.entry(k).or_default() += v;
+        }
+    }
+}
+
+fn run_batch(me: &Side, opp: &Side, fx: &Effects, runs: u32, damage_cap: i32, mut rng: SmallRng) -> Tally {
+    let mut t = Tally::default();
     for _ in 0..runs {
         let (winner, dmg) = Combat::new(me, opp, fx, &mut rng, damage_cap).run();
         match winner {
             Winner::Me => {
-                w += 1;
-                dealt += dmg as i64;
+                t.w += 1;
+                t.dealt += dmg as i64;
                 if dmg >= opp.hero_hp {
-                    lethal_opp += 1;
+                    t.lethal_opp += 1;
                 }
             }
             Winner::Opp => {
-                l += 1;
-                taken += dmg as i64;
-                *dist.entry(dmg).or_default() += 1;
+                t.l += 1;
+                t.taken += dmg as i64;
+                *t.dist.entry(dmg).or_default() += 1;
                 if dmg >= me.hero_hp {
-                    lethal_me += 1;
+                    t.lethal_me += 1;
                 }
             }
-            Winner::Tie => t += 1,
+            Winner::Tie => t.t += 1,
         }
     }
-    let n = runs.max(1) as f64;
+    t
+}
+
+/// Nombre de threads de calcul (les cœurs de la machine, au plus 16).
+pub fn worker_threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16))
+}
+
+/// Simule `runs` combats, répartis sur les cœurs disponibles au-delà de 1 000 combats.
+pub fn simulate(me: &Side, opp: &Side, fx: &Effects, runs: u32, damage_cap: i32, seed: Option<u64>) -> SimSummary {
+    let t0 = std::time::Instant::now();
+    let (me, opp) = (&fx.prepare_side(me), &fx.prepare_side(opp));
+    let base = seed.unwrap_or_else(rand::random);
+    let threads = if runs >= 1000 { worker_threads().min(runs as usize / 250).max(1) } else { 1 };
+    let mut total = Tally::default();
+    if threads == 1 {
+        total = run_batch(me, opp, fx, runs, damage_cap, SmallRng::seed_from_u64(base));
+    } else {
+        let per = runs / threads as u32;
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = (0..threads)
+                .map(|i| {
+                    let n = if i == threads - 1 { runs - per * (threads as u32 - 1) } else { per };
+                    let rng = SmallRng::seed_from_u64(base.wrapping_add(i as u64 * 0x9E37_79B9));
+                    sc.spawn(move || run_batch(me, opp, fx, n, damage_cap, rng))
+                })
+                .collect();
+            for h in handles {
+                if let Ok(t) = h.join() {
+                    total.add(t);
+                }
+            }
+        });
+    }
+    let n = (total.w + total.t + total.l).max(1) as f64;
     SimSummary {
         runs,
-        win: w as f64 / n,
-        tie: t as f64 / n,
-        loss: l as f64 / n,
-        avg_damage_dealt: if w > 0 { dealt as f64 / w as f64 } else { 0.0 },
-        avg_damage_taken: if l > 0 { taken as f64 / l as f64 } else { 0.0 },
-        lethal_for_me: lethal_me as f64 / n,
-        lethal_for_opp: lethal_opp as f64 / n,
-        damage_taken_dist: dist.into_iter().map(|(k, v)| (k, v as f64 / n)).collect(),
+        win: total.w as f64 / n,
+        tie: total.t as f64 / n,
+        loss: total.l as f64 / n,
+        avg_damage_dealt: if total.w > 0 { total.dealt as f64 / total.w as f64 } else { 0.0 },
+        avg_damage_taken: if total.l > 0 { total.taken as f64 / total.l as f64 } else { 0.0 },
+        lethal_for_me: total.lethal_me as f64 / n,
+        lethal_for_opp: total.lethal_opp as f64 / n,
+        damage_taken_dist: total.dist.into_iter().map(|(k, v)| (k, v as f64 / n)).collect(),
         micros: t0.elapsed().as_micros() as u64,
     }
 }

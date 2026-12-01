@@ -130,6 +130,28 @@ h2 { font-size: 14px; font-weight: 700; color: var(--muted); margin: 0 0 10px; }
 .minion .tags span.warn { color: #ffcf7a; }
 .minion-name { width: 104px; text-align: center; font-size: 12px; color: var(--muted); margin-top: 12px; line-height: 1.2; }
 
+/* Taverne de Bob (recrutement) */
+.tavern {
+  display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px;
+  background: var(--plank); border-radius: 8px; padding: 14px 16px; margin-bottom: 20px;
+  border-top: 3px solid var(--brass);
+}
+@media (max-width: 1100px) { .tavern { grid-template-columns: 1fr; } }
+.tavern h2 .hint { font-weight: 400; }
+.tavern .board { min-height: 0; }
+.badges { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; width: 104px; margin-top: 4px; }
+.badges span { border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.badges .pick { background: var(--brass); color: #1a1213; }
+.badges .soft { border: 1px solid var(--brass); color: var(--brass); }
+.badges .up { color: var(--win); } .badges .down { color: #ff8a80; }
+.odds { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+.odds b { color: var(--ink); font-weight: 700; margin-right: 4px; }
+.plan { border-left: 1px solid #4a3a3c; padding-left: 20px; }
+@media (max-width: 1100px) { .plan { border-left: 0; padding-left: 0; } }
+.plan ol { margin: 0; padding-left: 22px; display: grid; gap: 6px; font-size: 16px; }
+.plan ol b { color: var(--brass); margin-right: 4px; }
+.plan-sub { margin: 12px 0 6px; font-size: 14px; }
+
 /* Bas de page */
 .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 .note { background: var(--plank); border-radius: 8px; padding: 12px 14px; border-left: 4px solid var(--tie); }

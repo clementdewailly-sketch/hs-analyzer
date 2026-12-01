@@ -14,9 +14,11 @@ use crate::powerlog::Game;
 use crate::sim::Effects;
 
 pub mod combat_sim;
+pub mod recorder;
+pub mod tavern;
 
 pub fn all() -> Vec<Box<dyn Plugin>> {
-    vec![Box::new(combat_sim::CombatSim::new(5000))]
+    vec![Box::new(combat_sim::CombatSim::new(5000)), Box::new(tavern::Tavern::new()), Box::new(recorder::Recorder::new())]
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -43,8 +45,12 @@ pub struct Ctx<'a> {
     pub game: &'a Game,
     pub tracker: &'a BgTracker,
     pub fx: &'a Effects,
+    /// Le même, partageable avec un thread de calcul
+    pub fx_shared: &'a std::sync::Arc<std::sync::RwLock<Effects>>,
     /// false pendant le rattrapage d'un log déjà écrit : éviter les calculs lourds
     pub live: bool,
+    /// Dossier où enregistrer les parties (None = pas d'enregistrement)
+    pub record_dir: Option<&'a std::path::Path>,
     pub(crate) advice: &'a mut AdviceStore,
 }
 
@@ -61,4 +67,9 @@ pub trait Plugin: Send {
     fn name(&self) -> &'static str;
     fn title(&self) -> &'static str;
     fn on_event(&mut self, ev: &BgEvent, ctx: &mut Ctx);
+    /// Appelé souvent : récupère les résultats de calculs en arrière-plan.
+    /// Renvoie vrai si des conseils ont changé.
+    fn poll(&mut self, _ctx: &mut Ctx) -> bool {
+        false
+    }
 }

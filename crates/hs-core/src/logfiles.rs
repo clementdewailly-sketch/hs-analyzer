@@ -49,6 +49,20 @@ pub fn ensure_log_config(path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Supprime la limite de 10 Mo des journaux de Hearthstone (client.config du dossier du jeu).
+/// Peut échouer sans droits administrateur (Program Files) : la lecture gère de toute façon
+/// la coupure du fichier.
+pub fn ensure_no_log_size_limit(install_dir: &Path) -> std::io::Result<bool> {
+    let path = install_dir.join("client.config");
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    if content.contains("FileSizeLimit") {
+        return Ok(false);
+    }
+    let sep = if !content.is_empty() && !content.ends_with('\n') { "\n" } else { "" };
+    std::fs::write(&path, format!("{content}{sep}[Log]\nFileSizeLimit.Int=-1\n"))?;
+    Ok(true)
+}
+
 /// Le Power.log le plus récent : Logs/Hearthstone_<date>/Power.log (ou Logs/Power.log).
 pub fn find_power_log(dirs: &[PathBuf]) -> Option<PathBuf> {
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
@@ -89,6 +103,22 @@ impl Tail {
     pub fn open(path: PathBuf) -> std::io::Result<Self> {
         let file = File::open(&path)?;
         Ok(Tail { path, file, pos: 0, partial: String::new() })
+    }
+
+    /// Hearthstone coupe ses journaux à 10 Mo : le fichier est alors vidé (ou recréé) et la
+    /// partie continue dedans. On le détecte par la taille du fichier *au chemin* (et pas par
+    /// notre descripteur, qui peut pointer sur l'ancien fichier) et on rouvre depuis le début,
+    /// sans perdre l'état de la partie.
+    pub fn check_rotated(&mut self) -> std::io::Result<bool> {
+        let on_disk = std::fs::metadata(&self.path)?.len();
+        let ours = self.file.metadata().map(|m| m.len()).unwrap_or(0);
+        if on_disk < self.pos || ours < self.pos {
+            self.file = File::open(&self.path)?;
+            self.pos = 0;
+            self.partial.clear();
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Lit les nouvelles lignes complètes depuis le dernier appel.

@@ -38,7 +38,7 @@ function renderSim(prefix, a, emptyText) {
 
 let last = null;
 
-function minion(m) {
+function minion(m, extra = "") {
   const cls = ["minion", m.golden && "golden", m.taunt && "taunt", m.divine_shield && "shield"].filter(Boolean).join(" ");
   const tags = KW.filter(([k]) => m[k]).map(([, l]) => `<span>${l}</span>`);
   if (m.windfury > 1) tags.push(`<span>${m.windfury === 4 ? "Méga-furie" : "Furie"}</span>`);
@@ -49,7 +49,7 @@ function minion(m) {
       <div class="tags">${tags.join("")}</div>
       <span class="stat atk">${m.atk}</span><span class="stat hp">${m.hp}</span>
     </div>
-    <div class="minion-name">${esc(m.name)}</div></div>`;
+    <div class="minion-name">${esc(m.name)}</div>${extra}</div>`;
 }
 const board = (list, empty) => (list && list.length ? list.map(minion).join("") : `<span class="empty">${empty}</span>`);
 
@@ -132,12 +132,80 @@ function render(p) {
     .map((h) => `<span class="chip ${h.result}" title="Tour ${h.turn}">${RES[h.result]}${h.damage ? " " + h.damage : ""}</span>`)
     .join("") || `<span class="empty hint">Aucun combat pour l'instant.</span>`;
 
+  renderTavern(s, adv);
+
   // Conseils des autres plugins (futurs compris)
   $("notes").innerHTML = adv
     .filter((a) => !(a.plugin === "combat_sim" && (a.key === "combat" || a.key === "preview")))
+    .filter((a) => a.plugin !== "tavern")
     .filter((a) => !(fresh && a.key === "accuracy")) // pas de résultat avant la fin de l'animation
     .map((a) => `<div class="note ${esc(a.level)}"><h3>${esc(a.title)}</h3><p>${esc(a.text)}</p></div>`)
     .join("");
+}
+
+// --- Taverne : offres classées, plan du tour, probabilités ------------------------
+const RACE = { BEAST: "Bêtes", DEMON: "Démons", DRAGON: "Dragons", ELEMENTAL: "Élémentaires", MECHANICAL: "Méca",
+  MURLOC: "Murlocs", NAGA: "Nagas", PIRATE: "Pirates", QUILBOAR: "Huran", UNDEAD: "Morts-vivants", ABERRATION: "Aberrations" };
+const STEP = { sell: "Vendre", upgrade: "Monter au", buy: "Acheter", play: "Jouer" };
+const signed = (x) => (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(pct(x)) + " %";
+
+function offerBadge(o) {
+  if (!o) return "";
+  const parts = [];
+  if (o.in_best) parts.push(`<span class="pick">Conseillé</span>`);
+  if (o.triple) parts.push(`<span class="pick">Triple</span>`);
+  else if (o.pair) parts.push(`<span class="soft">Paire</span>`);
+  if (Math.abs(o.win_delta) >= 0.01) parts.push(`<span class="${o.win_delta > 0 ? "up" : "down"}" title="Victoire si tu l'achètes seul">${signed(o.win_delta)}</span>`);
+  return `<div class="badges">${parts.join("")}</div>`;
+}
+
+function renderTavern(s, adv) {
+  const tav = s.phase === "shop" ? s.tavern : null;
+  $("tavern").hidden = !tav;
+  if (!tav) return;
+  const plan = adv.find((a) => a.plugin === "tavern" && a.key === "plan");
+  const odds = adv.find((a) => a.plugin === "tavern" && a.key === "odds");
+  const rec = plan && plan.data.rec.turn === s.turn ? plan.data.rec : null;
+  const pending = !rec || (odds && odds.ts > plan.ts);
+
+  const meta = [tav.upgrade_cost > 0 ? `niveau suivant ${tav.upgrade_cost} or` : "niveau maximum", `relance ${tav.reroll_cost} or`];
+  if (tav.frozen) meta.push("gelée");
+  $("tavern-meta").textContent = "· " + meta.join(" · ");
+  // L'ordre de la taverne est celui du jeu : on ne trie pas, on annote.
+  $("offers").innerHTML = tav.offers.length
+    ? tav.offers.map((m, i) => {
+        const o = rec && rec.offers.find((x) => x.index === i && x.card_id === m.card_id);
+        return minion(m, offerBadge(o));
+      }).join("")
+    : `<span class="empty">Taverne vide.</span>`;
+
+  const items = [];
+  const d = odds && odds.data;
+  for (const r of (d && d.pairs) || []) {
+    items.push(`<li><b>Triple ${esc(r.name)}</b> ${pct(r.p_refresh)} % par relance${r.p_turn > 0 ? `, ${pct(r.p_turn)} % avec ton or` : ""}</li>`);
+  }
+  for (const r of (d && d.races) || []) {
+    items.push(`<li><b>${RACE[r.race] || r.race}</b> ${pct(r.p_refresh)} % d'en voir au moins un, ${r.expected.toFixed(1).replace(".", ",")} en moyenne par taverne</li>`);
+  }
+  if (d && d.lobby && d.lobby.length) items.push(`<li class="hint">Types vus : ${d.lobby.map((r) => RACE[r] || r).join(", ")}</li>`);
+  $("odds").innerHTML = items.join("");
+
+  $("plan-title").textContent = pending ? "Plan conseillé · calcul…" : "Plan conseillé";
+  if (!rec) {
+    $("plan-steps").innerHTML = "";
+    $("plan-sub").textContent = "Le plan arrive dans un instant.";
+    return;
+  }
+  const b = rec.best;
+  $("plan-steps").innerHTML = b.steps.length
+    ? b.steps.map((st) => `<li><b>${STEP[st.kind] || ""}</b> ${esc(st.kind === "upgrade" ? st.name.toLowerCase() : st.name)}</li>`).join("")
+    : `<li><b>Garder</b> ton board tel quel</li>`;
+  const vs = rec.synthetic ? "des boards types du tour (adversaires encore inconnus)" : rec.opponents.join(", ");
+  let sub = `Victoire estimée ${pct(b.win)} %`;
+  if (b.steps.length) sub += ` (${pct(rec.baseline.win)} % sans rien faire)`;
+  if (b.lethal >= 0.01) sub += `, risque de mort ${pct(b.lethal)} %`;
+  sub += `. Contre ${vs} · ${rec.combats.toLocaleString("fr-FR")} combats en ${Math.round(rec.micros / 1000)} ms.`;
+  $("plan-sub").textContent = sub;
 }
 
 // --- Réglages -----------------------------------------------------------------

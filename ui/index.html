@@ -42,6 +42,19 @@
   </aside>
 
   <div id="game" hidden>
+    <section id="tavern" class="tavern" hidden>
+      <div class="tavern-offers">
+        <h2>Taverne de Bob <span class="hint" id="tavern-meta"></span></h2>
+        <div class="board" id="offers"></div>
+        <ul class="odds" id="odds"></ul>
+      </div>
+      <div class="plan" aria-live="polite">
+        <h2 id="plan-title">Plan conseillé</h2>
+        <ol id="plan-steps"></ol>
+        <p class="plan-sub" id="plan-sub"></p>
+        <p class="hint">Les effets de taverne (cris de guerre, or, sorts) ne sont pas encore évalués : le plan juge la force du board en combat et la progression.</p>
+      </div>
+    </section>
     <div class="verdicts">
       <section class="verdict" id="last" aria-live="polite">
         <h2 id="last-label">Dernier combat</h2>

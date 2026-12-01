@@ -33,7 +33,7 @@ pub struct MinionView {
 impl MinionView {
     pub fn to_sim(&self, fx: &Effects) -> Minion {
         Minion {
-            card_id: self.card_id.clone(),
+            card_id: self.card_id.as_str().into(),
             atk: self.atk,
             hp: self.hp,
             tier: self.tier.max(1),
@@ -47,7 +47,7 @@ impl MinionView {
             stealth: self.stealth,
             cleave: fx.has_cleave(&self.card_id),
             rally: self.rally,
-            races: self.races.clone(),
+            races: crate::sim::engine::race_bits(&self.races),
             sdn: self.sdn,
             ..Default::default()
         }
@@ -119,6 +119,7 @@ pub struct KnownBoard {
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct BgState {
     pub phase: &'static str,
+    pub tavern: Option<TavernView>,
     pub hand: Vec<MinionView>,
     pub gem_bonus: (i32, i32),
     pub hero_power: Option<PowerView>,
@@ -133,4 +134,46 @@ pub struct BgState {
     pub next_opponent_board: Option<KnownBoard>,
     pub history: Vec<CombatOutcome>,
     pub place: Option<i64>,
+}
+
+/// Taverne de Bob pendant le recrutement.
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct TavernView {
+    pub offers: Vec<MinionView>,
+    /// Sorts de taverne proposés (noms)
+    pub spells: Vec<String>,
+    pub frozen: bool,
+    /// Coût pour monter de niveau (0 = niveau maximum)
+    pub upgrade_cost: i64,
+    pub reroll_cost: i64,
+    /// Types de serviteurs vus dans la partie (taverne, boards)
+    pub lobby_races: Vec<&'static str>,
+}
+
+/// Une action du joueur pendant le recrutement.
+#[derive(Clone, Debug, Serialize)]
+pub struct Action {
+    /// buy | sell | reroll | freeze | upgrade | play | hero_power | spell
+    pub kind: &'static str,
+    pub card_id: String,
+    pub name: String,
+    pub gold_before: i64,
+}
+
+/// Résumé d'un tour, enregistré pour les debriefs.
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct TurnRecord {
+    pub turn: i64,
+    pub hero: String,
+    pub hp_start: i64,
+    pub tier_start: i64,
+    pub tier_end: i64,
+    pub gold_left: i64,
+    /// Chaque taverne vue pendant le tour (ID des offres)
+    pub offers_seen: Vec<Vec<String>>,
+    pub actions: Vec<Action>,
+    pub board: Vec<MinionView>,
+    pub hand: Vec<String>,
+    pub outcome: Option<CombatOutcome>,
+    pub opponent: Option<String>,
 }

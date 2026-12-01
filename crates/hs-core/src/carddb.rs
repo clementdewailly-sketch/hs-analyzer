@@ -118,7 +118,7 @@ impl CardDb {
                     flags |= 1 << 8;
                 }
                 let races = if c.races.is_empty() { c.race.iter().cloned().collect() } else { c.races.clone() };
-                (c.id.clone(), crate::sim::effects::CardBase { atk: c.attack, hp: c.health, tier: c.tech_level.max(1), races, flags })
+                (c.id.clone(), crate::sim::effects::CardBase { atk: c.attack, hp: c.health, tier: c.tech_level.max(1), races: crate::sim::engine::race_bits(&races), flags })
             })
     }
 }

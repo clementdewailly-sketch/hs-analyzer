@@ -39,9 +39,9 @@ impl Listener for Router {
             t.on_tag(g, id, tag, old, new)
         }
     }
-    fn on_block_start(&mut self, g: &Game, bt: &str, e: Option<u32>) {
+    fn on_block_start(&mut self, g: &Game, bt: &str, e: Option<u32>, target: Option<u32>) {
         if let Some(t) = self.bg.as_mut() {
-            t.on_block_start(g, bt, e)
+            t.on_block_start(g, bt, e, target)
         }
     }
     fn on_block_end(&mut self, g: &Game) {
@@ -69,6 +69,7 @@ pub struct Engine {
     pub fx: Arc<RwLock<Effects>>,
     pub status: String,
     dirty: bool,
+    record_dir: Option<std::path::PathBuf>,
 }
 
 impl Engine {
@@ -81,12 +82,18 @@ impl Engine {
             fx: Arc::new(RwLock::new(Effects::new())),
             status: "Démarrage…".into(),
             dirty: true,
+            record_dir: None,
         }
+    }
+
+    /// Active l'enregistrement des parties dans ce dossier.
+    pub fn set_record_dir(&mut self, dir: std::path::PathBuf) {
+        self.record_dir = Some(dir);
     }
 
     /// Met à jour les infos du simulateur issues de la base de cartes.
     pub fn on_cards_loaded(&mut self, db: &CardDb) {
-        let mut fx = self.fx.write().unwrap();
+        let mut fx = self.fx.write().unwrap_or_else(|e| e.into_inner());
         fx.load_cards(&db.golden_to_base, db.sim_cards());
         self.dirty = true;
     }
@@ -114,8 +121,8 @@ impl Engine {
     /// Le log est calme : publication des changements stabilisés.
     pub fn idle(&mut self, live: bool) {
         self.parser.flush(&mut self.router);
-        if let Some(t) = self.router.bg.as_mut() {
-            t.tick();
+        if let (Some(t), Some(g)) = (self.router.bg.as_mut(), self.parser.game.as_ref()) {
+            t.tick_with(g);
         }
         self.dispatch(live);
     }
@@ -124,15 +131,15 @@ impl Engine {
         let Some(t) = self.router.bg.as_mut() else { return };
         let events: Vec<BgEvent> = std::mem::take(&mut t.events);
         let Some(game) = self.parser.game.as_ref() else { return };
-        let fx = self.fx.read().unwrap();
+        let fx = self.fx.read().unwrap_or_else(|e| e.into_inner());
         for ev in &events {
             match ev {
                 BgEvent::GameStart => self.advice.clear(),
-                BgEvent::BoardChanged | BgEvent::NextOpponent | BgEvent::ShopStart { .. } => {}
+                BgEvent::BoardChanged | BgEvent::NextOpponent | BgEvent::ShopStart { .. } | BgEvent::TavernChanged => {}
                 _ => self.dirty = true,
             }
             let tracker = self.router.bg.as_ref().unwrap();
-            let mut ctx = Ctx { game, tracker, fx: &fx, live, advice: &mut self.advice };
+            let mut ctx = Ctx { game, tracker, fx: &fx, fx_shared: &self.fx, live, record_dir: self.record_dir.as_deref(), advice: &mut self.advice };
             for p in self.plugins.iter_mut() {
                 p.on_event(ev, &mut ctx);
             }
@@ -140,6 +147,18 @@ impl Engine {
         if !events.is_empty() {
             self.dirty = true;
         }
+    }
+
+    /// Récupère les calculs terminés en arrière-plan (à appeler souvent, c'est léger).
+    pub fn poll(&mut self) {
+        let (Some(tracker), Some(game)) = (self.router.bg.as_ref(), self.parser.game.as_ref()) else { return };
+        let fx = self.fx.read().unwrap_or_else(|e| e.into_inner());
+        let mut ctx = Ctx { game, tracker, fx: &fx, fx_shared: &self.fx, live: true, record_dir: self.record_dir.as_deref(), advice: &mut self.advice };
+        let mut changed = false;
+        for p in self.plugins.iter_mut() {
+            changed |= p.poll(&mut ctx);
+        }
+        self.dirty |= changed;
     }
 
     pub fn set_status(&mut self, s: impl Into<String>) {

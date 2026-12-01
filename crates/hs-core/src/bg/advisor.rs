@@ -1,0 +1,538 @@
+//! Conseiller de recrutement : notre moteur de phase de taverne.
+//!
+//! 1. On énumère les plans du tour : monter de niveau ou non, quels serviteurs acheter,
+//!    lesquels vendre quand le board déborde (les plus faibles), triples compris.
+//! 2. Chaque board obtenu est simulé contre les boards connus du lobby (le prochain
+//!    adversaire compte double). Les mêmes graines servent à tous les plans pour que
+//!    les écarts viennent des plans, pas du hasard.
+//! 3. Le score est en « équivalent PV » : PV perdus attendus (pondérés par le danger),
+//!    dégâts infligés, risque de mort, plus la valeur future du niveau, des triples et
+//!    des relances.
+//!
+//! Tout se joue en deux passes : une passe rapide sur tous les plans, puis une passe
+//! précise sur les meilleurs.
+
+use std::collections::HashMap;
+
+use rand::rngs::SmallRng;
+use rand::SeedableRng;
+use serde::Serialize;
+
+use crate::bg::pool::{within, Odds, Pool};
+use crate::bg::MinionView;
+use crate::sim::engine::worker_threads;
+use crate::sim::{simulate, Effects, Minion, Side};
+
+const MAX_BOARD: usize = 7;
+const FAST_RUNS: u32 = 80;
+const PRECISE_RUNS: u32 = 600;
+const PRECISE_PLANS: usize = 6;
+const MAX_OPPONENTS: usize = 4;
+const SYNTHETIC_BOARDS: usize = 6;
+
+/// Un adversaire de référence pour évaluer les boards.
+#[derive(Clone)]
+pub struct Opponent {
+    pub name: String,
+    pub weight: f64,
+    pub side: Side,
+}
+
+/// Tout ce qu'il faut pour conseiller un tour de recrutement.
+#[derive(Clone)]
+pub struct RecruitInput {
+    pub turn: i64,
+    pub gold: i64,
+    pub tier: i32,
+    /// 0 = niveau maximum
+    pub upgrade_cost: i64,
+    pub reroll_cost: i64,
+    pub hp: i64,
+    pub board: Vec<MinionView>,
+    pub hand: Vec<MinionView>,
+    pub offers: Vec<MinionView>,
+    pub gem_bonus: (i32, i32),
+    pub hero_power: String,
+    pub hp_sdn: [i32; 4],
+    pub opponents: Vec<Opponent>,
+    /// Types vus dans la partie et copies hors du pool (pour les relances)
+    pub lobby: u16,
+    pub taken: HashMap<String, u32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Step {
+    /// sell | upgrade | buy | play | roll
+    pub kind: &'static str,
+    pub name: String,
+    pub card_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct PlanEval {
+    pub steps: Vec<Step>,
+    pub score: f64,
+    pub win: f64,
+    pub tie: f64,
+    pub loss: f64,
+    pub lethal: f64,
+    /// PV perdus attendus au prochain combat
+    pub hp_loss: f64,
+    pub gold_left: i64,
+    pub triples: u32,
+    pub upgrade: bool,
+    pub runs: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct OfferEval {
+    pub index: usize,
+    pub card_id: String,
+    pub name: String,
+    /// Gain de score du meilleur plan qui l'achète sur le meilleur plan qui ne l'achète pas
+    pub delta: f64,
+    /// Variation de victoire si on l'achète seul
+    pub win_delta: f64,
+    pub triple: bool,
+    pub pair: bool,
+    pub in_best: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RollOdds {
+    pub card_id: String,
+    pub name: String,
+    pub p_refresh: f64,
+    pub p_turn: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct Recommendation {
+    pub turn: i64,
+    pub best: PlanEval,
+    pub alternatives: Vec<PlanEval>,
+    /// Ne rien faire (référence)
+    pub baseline: PlanEval,
+    pub offers: Vec<OfferEval>,
+    /// Chances de compléter un triple en relançant avec l'or restant du meilleur plan
+    pub rolls: Vec<RollOdds>,
+    pub opponents: Vec<String>,
+    pub synthetic: bool,
+    pub combats: u32,
+    pub micros: u64,
+}
+
+/// Niveau de taverne « de référence » au tour donné.
+pub fn curve_tier(turn: i64) -> i32 {
+    match turn {
+        ..=1 => 1,
+        2 | 3 => 2,
+        4 | 5 => 3,
+        6 | 7 => 4,
+        8 | 9 => 5,
+        _ => 6,
+    }
+}
+
+// --- Construction des plans -----------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Origin {
+    Board(usize),
+    Hand(usize),
+    Offer(usize),
+    Triple,
+}
+
+#[derive(Clone)]
+struct Unit {
+    m: Minion,
+    name: String,
+    card_id: String,
+    base: String,
+    golden: bool,
+    worth: f64,
+    from: Origin,
+}
+
+struct Plan {
+    upgrade: bool,
+    buys: u32,
+    board: Vec<Unit>,
+    hand_left: Vec<Minion>,
+    steps: Vec<Step>,
+    gold_left: i64,
+    triples: u32,
+    new_pairs: u32,
+    eval: PlanEval,
+}
+
+/// Valeur approximative d'un serviteur, pour choisir quoi vendre.
+fn worth(v: &MinionView, golden: bool) -> f64 {
+    (v.atk + v.hp) as f64 + 2.0 * v.tier as f64 + if golden { 8.0 } else { 0.0 } + if v.special.is_empty() { 0.0 } else { 3.0 }
+}
+
+fn unit(v: &MinionView, from: Origin, pool: &Pool, fx: &Effects) -> Unit {
+    let golden = v.golden || pool.is_golden(&v.card_id);
+    Unit {
+        m: v.to_sim(fx),
+        name: v.name.clone(),
+        card_id: v.card_id.clone(),
+        base: pool.base_id(&v.card_id).to_string(),
+        golden,
+        worth: worth(v, golden),
+        from,
+    }
+}
+
+/// Fusionne trois copies d'un même serviteur en sa version dorée.
+fn merge_triples(units: &mut Vec<Unit>, pool: &Pool, fx: &Effects) -> u32 {
+    let mut made = 0;
+    loop {
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for u in units.iter().filter(|u| !u.golden) {
+            *count.entry(u.base.as_str()).or_default() += 1;
+        }
+        let Some(base) = count.iter().find(|(_, n)| **n >= 3).map(|(b, _)| b.to_string()) else { return made };
+        let Some(gid) = pool.golden_of(&base).map(str::to_string) else { return made };
+        let mut copies = Vec::new();
+        units.retain(|u| {
+            if !u.golden && u.base == base && copies.len() < 3 {
+                copies.push(u.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let printed = pool.get(&base).map_or((0, 0), |c| (c.atk, c.hp));
+        let mut m = fx.make(&gid);
+        m.golden = true;
+        m.atk += copies.iter().map(|c| (c.m.atk - printed.0).max(0)).sum::<i32>();
+        m.hp += copies.iter().map(|c| (c.m.hp - printed.1).max(0)).sum::<i32>();
+        let worth = (m.atk + m.hp) as f64 + 2.0 * m.tier as f64 + 8.0;
+        units.push(Unit { m, name: format!("{} (doré)", copies[0].name), card_id: gid, base, golden: true, worth, from: Origin::Triple });
+        made += 1;
+    }
+}
+
+fn build_plans(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Plan> {
+    let n_off = inp.offers.len().min(7);
+    let mut plans: Vec<Plan> = Vec::new();
+    let mut seen: HashMap<(bool, Vec<String>), usize> = HashMap::new();
+    let can_up = inp.upgrade_cost > 0 && inp.gold >= inp.upgrade_cost;
+    for upgrade in [false, true] {
+        if upgrade && !can_up {
+            continue;
+        }
+        let gold0 = inp.gold - if upgrade { inp.upgrade_cost } else { 0 };
+        for buys in 0u32..(1 << n_off) {
+            let n_buys = buys.count_ones() as i64;
+            if n_buys * 3 > gold0 + inp.board.len() as i64 {
+                continue;
+            }
+            let mut units: Vec<Unit> = inp.board.iter().enumerate().map(|(i, v)| unit(v, Origin::Board(i), pool, fx)).collect();
+            units.extend(inp.hand.iter().enumerate().map(|(i, v)| unit(v, Origin::Hand(i), pool, fx)));
+            let before: HashMap<String, usize> = units.iter().filter(|u| !u.golden).fold(HashMap::new(), |mut acc, u| {
+                *acc.entry(u.base.clone()).or_default() += 1;
+                acc
+            });
+            for i in (0..n_off).filter(|i| buys & (1 << i) != 0) {
+                units.push(unit(&inp.offers[i], Origin::Offer(i), pool, fx));
+            }
+            let triples = merge_triples(&mut units, pool, fx);
+            let mut after: HashMap<String, usize> = HashMap::new();
+            for u in units.iter().filter(|u| !u.golden) {
+                *after.entry(u.base.clone()).or_default() += 1;
+            }
+            let new_pairs = after.iter().filter(|(b, n)| **n == 2 && before.get(*b).copied().unwrap_or(0) < 2).count() as u32;
+            // Les paires valent plus que leurs stats : on évite de les vendre.
+            for u in units.iter_mut() {
+                if !u.golden && after.get(&u.base).copied().unwrap_or(0) == 2 {
+                    u.worth += 5.0;
+                }
+            }
+            // Trop de serviteurs : on garde les meilleurs. Le reste de la main y reste,
+            // le reste du board est vendu ; un achat écarté rend le plan inutile.
+            let mut order: Vec<usize> = (0..units.len()).collect();
+            order.sort_by(|a, b| units[*b].worth.total_cmp(&units[*a].worth));
+            let keep: Vec<bool> = {
+                let mut k = vec![false; units.len()];
+                for &i in order.iter().take(MAX_BOARD) {
+                    k[i] = true;
+                }
+                k
+            };
+            if units.iter().zip(&keep).any(|(u, k)| !k && matches!(u.from, Origin::Offer(_))) {
+                continue;
+            }
+            let sold: Vec<&Unit> = units.iter().zip(&keep).filter(|(u, k)| !**k && matches!(u.from, Origin::Board(_))).map(|(u, _)| u).collect();
+            let gold_left = gold0 - 3 * n_buys + sold.len() as i64;
+            if gold_left < 0 {
+                continue;
+            }
+            let mut steps: Vec<Step> = sold.iter().map(|u| Step { kind: "sell", name: u.name.clone(), card_id: u.card_id.clone() }).collect();
+            if upgrade {
+                steps.push(Step { kind: "upgrade", name: format!("Niveau {}", inp.tier + 1), card_id: String::new() });
+            }
+            for i in (0..n_off).filter(|i| buys & (1 << i) != 0) {
+                steps.push(Step { kind: "buy", name: inp.offers[i].name.clone(), card_id: inp.offers[i].card_id.clone() });
+            }
+            let mut hand_left = Vec::new();
+            let mut board = Vec::new();
+            for (u, k) in units.into_iter().zip(keep) {
+                match (u.from, k) {
+                    (Origin::Hand(_), true) | (Origin::Triple, true) => {
+                        steps.push(Step { kind: "play", name: u.name.clone(), card_id: u.card_id.clone() });
+                        board.push(u);
+                    }
+                    (Origin::Hand(_), false) => hand_left.push(u.m),
+                    (_, true) => board.push(u),
+                    _ => {}
+                }
+            }
+            // Deux plans au même board final : on garde celui qui laisse le plus d'or.
+            let mut key: Vec<String> = board.iter().map(|u| format!("{}:{}:{}", u.card_id, u.m.atk, u.m.hp)).collect();
+            key.sort();
+            let plan = Plan { upgrade, buys, board, hand_left, steps, gold_left, triples, new_pairs, eval: PlanEval::default() };
+            match seen.get(&(upgrade, key.clone())) {
+                Some(&j) if plans[j].gold_left < gold_left => plans[j] = plan,
+                Some(_) => {}
+                None => {
+                    seen.insert((upgrade, key), plans.len());
+                    plans.push(plan);
+                }
+            }
+        }
+    }
+    plans
+}
+
+// --- Évaluation -------------------------------------------------------------------------
+
+struct Ctx<'a> {
+    inp: &'a RecruitInput,
+    fx: &'a Effects,
+    opps: Vec<(f64, Side)>,
+    seeds: Vec<u64>,
+}
+
+fn my_side(c: &Ctx, p: &Plan) -> Side {
+    Side {
+        board: p.board.iter().map(|u| u.m.clone()).collect(),
+        tier: c.inp.tier + p.upgrade as i32,
+        hero_hp: c.inp.hp.max(1) as i32,
+        hand: p.hand_left.clone(),
+        gem_bonus: c.inp.gem_bonus,
+        hero_power: c.inp.hero_power.clone(),
+        hp_sdn: c.inp.hp_sdn,
+        turn: c.inp.turn as i32,
+    }
+}
+
+fn evaluate(c: &Ctx, p: &Plan, runs: u32) -> PlanEval {
+    let me = c.fx.prepare_side(&my_side(c, p));
+    let (mut win, mut tie, mut loss, mut lethal, mut taken, mut dealt, mut wsum) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for ((w, opp), seed) in c.opps.iter().zip(&c.seeds) {
+        let r = simulate(&me, opp, c.fx, runs, 0, Some(*seed));
+        win += w * r.win;
+        tie += w * r.tie;
+        loss += w * r.loss;
+        lethal += w * r.lethal_for_me;
+        taken += w * r.loss * r.avg_damage_taken;
+        dealt += w * r.win * r.avg_damage_dealt;
+        wsum += w;
+    }
+    let wsum = if wsum > 0.0 { wsum } else { 1.0 };
+    let (win, tie, loss, lethal, taken, dealt) = (win / wsum, tie / wsum, loss / wsum, lethal / wsum, taken / wsum, dealt / wsum);
+    let hp = c.inp.hp.max(1) as f64;
+    // Perdre 5 PV à 40 PV n'a pas le même poids qu'à 10 PV.
+    let danger = (30.0 / hp.max(6.0)).clamp(0.75, 4.0);
+    let mut score = -taken * danger + 0.3 * dealt - lethal * 60.0;
+    score += future_value(c.inp, p);
+    PlanEval {
+        steps: p.steps.clone(),
+        score,
+        win,
+        tie,
+        loss,
+        lethal,
+        hp_loss: taken,
+        gold_left: p.gold_left,
+        triples: p.triples,
+        upgrade: p.upgrade,
+        runs: runs * c.opps.len() as u32,
+    }
+}
+
+/// Ce que le plan rapporte pour les tours suivants (en équivalent PV).
+fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
+    let mut v = 0.0;
+    if p.upgrade {
+        let curve = curve_tier(inp.turn);
+        let base = if inp.tier < curve {
+            5.0
+        } else if inp.tier == curve {
+            3.5
+        } else {
+            1.0
+        };
+        // Avec peu de PV, la survie immédiate passe avant le niveau.
+        v += base * (inp.hp as f64 / 25.0).clamp(0.35, 1.2);
+    }
+    v += p.triples as f64 * (4.0 + inp.tier as f64);
+    v += p.new_pairs as f64 * 0.8;
+    // Des stats gardées servent aussi aux combats suivants.
+    v += p.board.iter().map(|u| (u.m.atk + u.m.hp) as f64).sum::<f64>() * 0.05;
+    // L'or restant ne vaut que s'il permet de relancer puis d'acheter.
+    if inp.reroll_cost > 0 && p.gold_left >= 3 + inp.reroll_cost {
+        let rolls = ((p.gold_left - 3) / inp.reroll_cost).min(6);
+        v += rolls as f64 * 0.4;
+    }
+    v
+}
+
+/// Boards plausibles quand on ne connaît encore personne (début de partie).
+fn synthetic_opponents(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Opponent> {
+    let odds = Odds::new(pool, inp.lobby, &inp.taken);
+    let mut rng = SmallRng::seed_from_u64(inp.turn as u64 * 7919);
+    let size = (inp.turn.max(1) as usize).min(MAX_BOARD);
+    let tier = curve_tier(inp.turn);
+    (0..SYNTHETIC_BOARDS)
+        .map(|k| {
+            let mut board = Vec::new();
+            while board.len() < size {
+                let shop = odds.sample_shop(tier, &mut rng);
+                let Some(c) = shop.first() else { break };
+                board.push(fx.make(&c.id));
+            }
+            Opponent {
+                name: format!("Board type n°{}", k + 1),
+                weight: 1.0,
+                side: Side { board, tier, hero_hp: 30, turn: inp.turn as i32, ..Default::default() },
+            }
+        })
+        .collect()
+}
+
+fn run_all(c: &Ctx, plans: &mut [Plan], idx: &[usize], runs: u32) {
+    let threads = worker_threads().min(idx.len()).max(1);
+    let chunk = idx.len().div_ceil(threads);
+    let evals: Vec<(usize, PlanEval)> = std::thread::scope(|sc| {
+        let plans = &*plans;
+        let handles: Vec<_> = idx
+            .chunks(chunk.max(1))
+            .map(|part| sc.spawn(move || part.iter().map(|&i| (i, evaluate(c, &plans[i], runs))).collect::<Vec<_>>()))
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    for (i, e) in evals {
+        plans[i].eval = e;
+    }
+}
+
+/// Calcule la recommandation du tour.
+pub fn advise(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Recommendation {
+    let t0 = std::time::Instant::now();
+    let mut synthetic = false;
+    let mut opponents: Vec<Opponent> = inp.opponents.iter().take(MAX_OPPONENTS).cloned().collect();
+    // Les combats sur boards inventés sont rapides : on en prend plus pour lisser.
+    if opponents.is_empty() {
+        opponents = synthetic_opponents(inp, pool, fx);
+        synthetic = true;
+    }
+    let c = Ctx {
+        inp,
+        fx,
+        opps: opponents.iter().map(|o| (o.weight, fx.prepare_side(&o.side))).collect(),
+        seeds: (0..opponents.len() as u64).map(|i| 0x5eed_0000 + i * 104_729 + inp.turn as u64).collect(),
+    };
+    let mut plans = build_plans(inp, pool, fx);
+    let all: Vec<usize> = (0..plans.len()).collect();
+    run_all(&c, &mut plans, &all, FAST_RUNS);
+    let mut order = all.clone();
+    order.sort_by(|a, b| plans[*b].eval.score.total_cmp(&plans[*a].eval.score));
+    let top: Vec<usize> = order.iter().take(PRECISE_PLANS).copied().collect();
+    // Le plan « ne rien faire » et les achats seuls servent de référence : précis eux aussi.
+    let mut precise = top.clone();
+    for (i, p) in plans.iter().enumerate() {
+        if !p.upgrade && p.buys.count_ones() <= 1 && !precise.contains(&i) {
+            precise.push(i);
+        }
+    }
+    run_all(&c, &mut plans, &precise, PRECISE_RUNS);
+    order.sort_by(|a, b| {
+        let (pa, pb) = (&plans[*a], &plans[*b]);
+        // Un plan évalué finement passe devant à score égal.
+        pb.eval.score.total_cmp(&pa.eval.score).then(pb.eval.runs.cmp(&pa.eval.runs))
+    });
+    let combats: u32 = (plans.len() as u32 * FAST_RUNS + precise.len() as u32 * PRECISE_RUNS) * c.opps.len() as u32;
+    // Le meilleur est forcément parmi les plans évalués finement.
+    order.retain(|i| precise.contains(i));
+    let best_i = order[0];
+    let baseline_i = plans.iter().position(|p| !p.upgrade && p.buys == 0).unwrap_or(best_i);
+
+    let offers = offer_evals(inp, &plans, best_i, baseline_i);
+    let rolls = roll_odds(inp, pool, plans[best_i].eval.gold_left);
+    Recommendation {
+        turn: inp.turn,
+        best: plans[best_i].eval.clone(),
+        alternatives: order.iter().skip(1).take(2).map(|&i| plans[i].eval.clone()).collect(),
+        baseline: plans[baseline_i].eval.clone(),
+        offers,
+        rolls,
+        opponents: opponents.iter().map(|o| o.name.clone()).collect(),
+        synthetic,
+        combats,
+        micros: t0.elapsed().as_micros() as u64,
+    }
+}
+
+fn offer_evals(inp: &RecruitInput, plans: &[Plan], best_i: usize, baseline_i: usize) -> Vec<OfferEval> {
+    let n_off = inp.offers.len().min(7);
+    let base = &plans[baseline_i].eval;
+    (0..n_off)
+        .map(|i| {
+            let bit = 1 << i;
+            let best_with = plans.iter().filter(|p| p.buys & bit != 0).map(|p| p.eval.score).fold(f64::NEG_INFINITY, f64::max);
+            let best_without = plans.iter().filter(|p| p.buys & bit == 0).map(|p| p.eval.score).fold(f64::NEG_INFINITY, f64::max);
+            let alone = plans.iter().find(|p| !p.upgrade && p.buys == bit);
+            let v = &inp.offers[i];
+            OfferEval {
+                index: i,
+                card_id: v.card_id.clone(),
+                name: v.name.clone(),
+                delta: if best_with.is_finite() && best_without.is_finite() { best_with - best_without } else { 0.0 },
+                win_delta: alone.map_or(0.0, |p| p.eval.win - base.win),
+                triple: alone.map_or(false, |p| p.triples > 0),
+                pair: alone.map_or(false, |p| p.new_pairs > 0),
+                in_best: plans[best_i].buys & bit != 0,
+            }
+        })
+        .collect()
+}
+
+/// Chances de compléter chaque paire : par relance, et sur les relances que permet l'or.
+pub fn roll_odds(inp: &RecruitInput, pool: &Pool, gold_left: i64) -> Vec<RollOdds> {
+    if inp.reroll_cost <= 0 || pool.is_empty() {
+        return Vec::new();
+    }
+    let odds = Odds::new(pool, inp.lobby, &inp.taken);
+    // Il faut garder 3 pièces pour acheter la copie trouvée.
+    let rolls = ((gold_left - 3).max(0) / inp.reroll_cost) as u32;
+    let mut count: HashMap<String, (usize, String)> = HashMap::new();
+    for v in inp.board.iter().chain(&inp.hand).filter(|v| !v.golden && !pool.is_golden(&v.card_id)) {
+        let e = count.entry(pool.base_id(&v.card_id).to_string()).or_insert((0, v.name.clone()));
+        e.0 += 1;
+    }
+    let mut out: Vec<RollOdds> = count
+        .into_iter()
+        .filter(|(_, (n, _))| *n == 2)
+        .filter(|(id, _)| pool.get(id).map_or(false, |c| c.tier <= inp.tier))
+        .map(|(id, (_, name))| {
+            let p = odds.p_refresh(odds.copies(&id), inp.tier);
+            RollOdds { card_id: id, name, p_refresh: p, p_turn: within(p, rolls) }
+        })
+        .collect();
+    out.sort_by(|a, b| b.p_refresh.total_cmp(&a.p_refresh));
+    out
+}

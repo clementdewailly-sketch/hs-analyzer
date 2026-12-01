@@ -22,6 +22,10 @@ pub enum BgEvent {
     CombatEnd(CombatOutcome),
     GameEnd { place: Option<i64> },
     StateChanged,
+    /// La taverne, l'or ou le board ont changé pendant le recrutement (après stabilisation)
+    TavernChanged,
+    /// Un tour complet (recrutement + combat) est terminé
+    TurnRecorded(Box<TurnRecord>),
 }
 
 fn hero_hp(h: &Entity) -> i64 {
@@ -48,6 +52,11 @@ pub struct BgTracker {
     place: Option<i64>,
     board_dirty: bool,
     state_dirty: bool,
+    tavern_dirty: bool,
+    /// Tour en cours d'enregistrement
+    record: Option<TurnRecord>,
+    /// Types vus dans la partie (bits de `sim::engine::RACES`)
+    lobby_races: u16,
     /// Événements en attente, vidés par le moteur
     pub events: Vec<BgEvent>,
 }
@@ -64,6 +73,9 @@ impl BgTracker {
             place: None,
             board_dirty: false,
             state_dirty: false,
+            tavern_dirty: false,
+            record: None,
+            lobby_races: 0,
             events: Vec::new(),
         }
     }
@@ -149,7 +161,7 @@ impl BgTracker {
     }
 
     fn hand_views(&self, g: &Game, controller: i64) -> Vec<MinionView> {
-        let db = self.cards.read().unwrap();
+        let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
         let mut h: Vec<&Entity> = g
             .entities
             .values()
@@ -187,6 +199,60 @@ impl BgTracker {
         (hp.map(|e| Self::power_view(db, e)), trinkets.into_iter().map(|e| Self::power_view(db, e)).collect())
     }
 
+    /// Dernier board vu de chaque adversaire (par PLAYER_ID).
+    pub fn known_boards(&self) -> &HashMap<i64, KnownBoard> {
+        &self.last_boards
+    }
+
+    /// Types vus dans la partie (bits de `sim::engine::RACES`).
+    pub fn lobby_races(&self) -> u16 {
+        self.lobby_races
+    }
+
+    /// La taverne de Bob (serviteurs et sorts du joueur fictif en zone PLAY).
+    pub fn tavern(&self, g: &Game) -> TavernView {
+        let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
+        let dummy = g.other_pid().unwrap_or(-1);
+        let local = g.local_pid.unwrap_or(-1);
+        let mut offers: Vec<&Entity> = Vec::new();
+        let mut spells = Vec::new();
+        let (mut upgrade_cost, mut reroll_cost) = (0, 1);
+        for e in g.entities.values() {
+            if e.zone() != "PLAY" {
+                continue;
+            }
+            if e.controller() == dummy {
+                match e.cardtype() {
+                    "MINION" => offers.push(e),
+                    "BATTLEGROUND_SPELL" => spells.push(db.name(&e.card_id)),
+                    _ => {}
+                }
+            } else if e.controller() == local {
+                if e.card_id.starts_with("TB_BaconShopTechUp") {
+                    upgrade_cost = e.int("COST");
+                } else if e.card_id.starts_with("TB_BaconShop_8p_Reroll") {
+                    reroll_cost = e.int("COST");
+                }
+            }
+        }
+        offers.sort_by_key(|e| e.int("ZONE_POSITION"));
+        let frozen = offers.iter().any(|e| e.flag("FROZEN"));
+        let offers = offers.into_iter().map(|e| self.minion_view(&db, e)).collect();
+        let lobby_races = crate::sim::engine::RACES
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| self.lobby_races & (1 << i) != 0 && **r != "ALL")
+            .map(|(_, r)| *r)
+            .collect();
+        TavernView { offers, spells, frozen, upgrade_cost, reroll_cost, lobby_races }
+    }
+
+    fn note_races(&mut self, views: &[MinionView]) {
+        for m in views {
+            self.lobby_races |= crate::sim::engine::race_bits(&m.races) & !(1 << 11);
+        }
+    }
+
     fn gem_bonus(&self, g: &Game, pid: Option<i64>) -> (i32, i32) {
         pid.and_then(|p| g.player(p)).map_or((0, 0), |p| {
             (p.int("BACON_BLOODGEMBUFFATKVALUE") as i32, p.int("BACON_BLOODGEMBUFFHEALTHVALUE") as i32)
@@ -208,7 +274,7 @@ impl BgTracker {
     }
 
     fn board_views(&self, g: &Game, controller: i64) -> Vec<MinionView> {
-        let db = self.cards.read().unwrap();
+        let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
         self.board_of(g, controller).into_iter().map(|e| self.minion_view(&db, e)).collect()
     }
 
@@ -229,6 +295,16 @@ impl BgTracker {
 
     fn on_turn(&mut self, g: &Game, turn: i64) {
         if turn % 2 == 0 {
+            if self.record.is_some() {
+                let board = self.board_views(g, g.local_pid.unwrap_or(0));
+                let hand = self.hand_views(g, g.local_pid.unwrap_or(0)).into_iter().map(|m| m.card_id).collect();
+                let lp = g.local_player();
+                let r = self.record.as_mut().unwrap();
+                r.tier_end = lp.map_or(0, |p| p.int("PLAYER_TECH_LEVEL"));
+                r.gold_left = lp.map_or(0, |p| p.int("RESOURCES") - p.int("RESOURCES_USED") + p.int("TEMP_RESOURCES"));
+                r.board = board;
+                r.hand = hand;
+            }
             let hp_before = self.leaderboard(g).into_iter().map(|(pid, h)| (pid, hero_hp(h))).collect();
             self.phase = "combat";
             self.combat = Some(PendingCombat {
@@ -245,6 +321,15 @@ impl BgTracker {
             self.turn = (turn + 1) / 2;
             self.phase = "shop";
             self.board_dirty = true;
+            self.tavern_dirty = true;
+            let me = self.my_hero(g);
+            self.record = Some(TurnRecord {
+                turn: self.turn,
+                hero: me.map_or(String::new(), |h| h.card_id.clone()),
+                hp_start: me.map_or(0, hero_hp),
+                tier_start: g.local_player().map_or(0, |p| p.int("PLAYER_TECH_LEVEL")),
+                ..Default::default()
+            });
             self.events.push(BgEvent::ShopStart { turn: self.turn });
         }
         self.state_dirty = true;
@@ -268,12 +353,12 @@ impl BgTracker {
         let my_hand = self.hand_views(g, g.local_pid.unwrap_or(0));
         let gem_bonus = [self.gem_bonus(g, g.local_pid), self.gem_bonus(g, Some(dummy))];
         let (my_hp, my_tr, opp_hp, opp_tr) = {
-            let db = self.cards.read().unwrap();
+            let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
             let (a, b) = self.powers(&db, g, g.local_pid.unwrap_or(0));
             let (c, d) = self.powers(&db, g, dummy);
             (a, b, c, d)
         };
-        let db = self.cards.read().unwrap();
+        let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
         let lb = self.leaderboard(g);
         let mut me = self.my_hero(g).map(|h| self.hero_view(&db, lb.get(&h.int("PLAYER_ID")).copied().unwrap_or(h)));
         let mut opponent = lb.get(&opp_id).map(|h| self.hero_view(&db, h)).or_else(|| copy.map(|h| self.hero_view(&db, h)));
@@ -296,6 +381,7 @@ impl BgTracker {
             trinkets: [my_tr, opp_tr],
             damage_cap: g.game_entity().map_or(0, |e| e.int("BACON_COMBAT_DAMAGE_CAP")),
         };
+        self.note_races(&snap.opp_board);
         if opp_id > 0 {
             self.last_boards.insert(
                 opp_id,
@@ -327,10 +413,31 @@ impl BgTracker {
         };
         let o = CombatOutcome { turn: c.turn, result, damage, opponent_id: c.opponent_id };
         self.history.push(o.clone());
-        self.events.push(BgEvent::CombatEnd(o));
+        self.events.push(BgEvent::CombatEnd(o.clone()));
+        if let Some(mut r) = self.record.take() {
+            r.outcome = Some(o);
+            r.opponent = lb.get(&c.opponent_id).map(|h| h.card_id.clone());
+            self.events.push(BgEvent::TurnRecorded(Box::new(r)));
+        }
     }
 
     /// À appeler quand le log se calme : publie les changements de board / d'état.
+    pub fn tick_with(&mut self, g: &Game) {
+        if (self.tavern_dirty || self.board_dirty) && self.phase == "shop" {
+            let t = self.tavern(g);
+            self.note_races(&t.offers);
+            let ids: Vec<String> = t.offers.iter().map(|m| m.card_id.clone()).collect();
+            if let Some(r) = self.record.as_mut() {
+                if !ids.is_empty() && r.offers_seen.last() != Some(&ids) {
+                    r.offers_seen.push(ids);
+                }
+            }
+            self.tavern_dirty = false;
+            self.events.push(BgEvent::TavernChanged);
+        }
+        self.tick();
+    }
+
     pub fn tick(&mut self) {
         if self.board_dirty && self.phase == "shop" {
             self.events.push(BgEvent::BoardChanged);
@@ -354,7 +461,9 @@ impl BgTracker {
     }
 
     pub fn state(&self, g: &Game) -> BgState {
-        let db = self.cards.read().unwrap();
+        // La taverne prend son propre accès à la base de cartes : avant celui de `db`.
+        let tavern = (self.phase == "shop").then(|| self.tavern(g));
+        let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
         let lb = self.leaderboard(g);
         let me = self.my_hero(g).map(|h| self.hero_view(&db, lb.get(&h.int("PLAYER_ID")).copied().unwrap_or(h)));
         let next = lb.get(&self.next_opponent_id(g)).map(|h| self.hero_view(&db, h));
@@ -364,6 +473,7 @@ impl BgTracker {
         let board = self.board_of(g, g.local_pid.unwrap_or(0)).into_iter().map(|e| self.minion_view(&db, e)).collect();
         BgState {
             phase: self.phase,
+            tavern,
             hand: self.hand_views_with(&db, g),
             gem_bonus: self.gem_bonus(g, g.local_pid),
             hero_power: self.powers(&db, g, g.local_pid.unwrap_or(0)).0,
@@ -379,6 +489,46 @@ impl BgTracker {
             history: self.history.clone(),
             place: self.place,
         }
+    }
+}
+
+impl BgTracker {
+    /// Note une action du joueur (bloc PLAY) dans le tour en cours.
+    fn record_action(&mut self, g: &Game, e: Option<u32>, target: Option<u32>) {
+        let Some(ent) = e.and_then(|id| g.get(id)) else { return };
+        let local = g.local_pid.unwrap_or(-1);
+        let id = ent.card_id.as_str();
+        let kind = if id.contains("DragBuy") {
+            "buy"
+        } else if id.contains("DragSell") {
+            "sell"
+        } else if id.contains("Reroll") {
+            "reroll"
+        } else if id.contains("LockAll") {
+            "freeze"
+        } else if id.contains("TechUp") {
+            "upgrade"
+        } else if ent.cardtype() == "HERO_POWER" && ent.controller() == local {
+            "hero_power"
+        } else if ent.cardtype() == "MINION" && ent.controller() == local {
+            "play"
+        } else if ent.cardtype() == "BATTLEGROUND_SPELL" {
+            "spell"
+        } else {
+            return;
+        };
+        let card = match kind {
+            "buy" | "sell" => target.and_then(|t| g.get(t)),
+            "play" | "hero_power" | "spell" => Some(ent),
+            _ => None,
+        };
+        let card_id = card.map_or(String::new(), |c| c.card_id.clone());
+        let name = if card_id.is_empty() { String::new() } else { self.cards.read().unwrap_or_else(|e| e.into_inner()).name(&card_id) };
+        let gold_before = g.local_player().map_or(0, |p| p.int("RESOURCES") - p.int("RESOURCES_USED") + p.int("TEMP_RESOURCES"));
+        if let Some(r) = self.record.as_mut() {
+            r.actions.push(Action { kind, card_id, name, gold_before });
+        }
+        self.tavern_dirty = true;
     }
 }
 
@@ -402,6 +552,9 @@ impl Listener for BgTracker {
         if e.is_player {
             let pid = e.int("PLAYER_ID");
             if pid == local {
+                if matches!(tag, "RESOURCES" | "RESOURCES_USED" | "TEMP_RESOURCES" | "PLAYER_TECH_LEVEL") {
+                    self.tavern_dirty = true;
+                }
                 match tag {
                     "NEXT_OPPONENT_PLAYER_ID" => self.events.push(BgEvent::NextOpponent),
                     "PLAYSTATE" if matches!(new, Val::Str(s) if s == "WON" || s == "LOST" || s == "CONCEDED") => {
@@ -424,6 +577,12 @@ impl Listener for BgTracker {
             return;
         }
 
+        if self.phase == "shop" {
+            let dummy = g.other_pid().unwrap_or(-1);
+            if e.controller() == dummy || (tag == "CONTROLLER" && matches!(old, Some(Val::Int(c)) if *c == dummy)) || tag == "COST" {
+                self.tavern_dirty = true;
+            }
+        }
         match e.cardtype() {
             "MINION" if self.phase == "shop" && BOARD_TAGS.contains(&tag) => {
                 let was_mine = tag == "CONTROLLER" && matches!(old, Some(Val::Int(c)) if *c == local);
@@ -437,7 +596,10 @@ impl Listener for BgTracker {
         }
     }
 
-    fn on_block_start(&mut self, g: &Game, _bt: &str, _e: Option<u32>) {
+    fn on_block_start(&mut self, g: &Game, bt: &str, e: Option<u32>, target: Option<u32>) {
+        if bt == "PLAY" && self.phase == "shop" {
+            self.record_action(g, e, target);
+        }
         if self.combat.as_ref().map_or(false, |c| c.hero_ready && !c.snapshot_taken) {
             self.snapshot_combat(g);
         }

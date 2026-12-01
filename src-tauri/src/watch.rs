@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use hs_core::engine::Engine;
-use hs_core::logfiles::{ensure_log_config, find_install, find_power_log, log_config_path, Tail};
+use hs_core::logfiles::{ensure_log_config, ensure_no_log_size_limit, find_install, find_power_log, log_config_path, Tail};
 use tauri::{AppHandle, Emitter};
 
 use crate::settings::Settings;
@@ -17,14 +17,30 @@ const EMIT_EVERY: Duration = Duration::from_millis(100);
 const LOOK_FOR_LOG_EVERY: Duration = Duration::from_secs(2);
 
 pub fn spawn(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings>>) {
+    // Un panic ne doit jamais arrêter la surveillance : il est journalisé et la boucle repart.
+    std::panic::set_hook(Box::new(|info| {
+        let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        log::error!("Erreur interne : {msg} ({at})");
+    }));
     std::thread::Builder::new()
         .name("log-watcher".into())
-        .spawn(move || run(app, engine, settings))
+        .spawn(move || loop {
+            let (a, e, s) = (app.clone(), engine.clone(), settings.clone());
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(a, e, s)));
+            if r.is_err() {
+                log::error!("La surveillance du log a planté : redémarrage dans 1 s");
+                engine.lock().unwrap_or_else(|e| e.into_inner()).set_status("Erreur interne, reprise de la lecture…");
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        })
         .expect("thread de surveillance");
 }
 
 fn status(engine: &Mutex<Engine>, s: String) {
-    let mut e = engine.lock().unwrap();
+    let mut e = engine.lock().unwrap_or_else(|e| e.into_inner());
     if e.status != s {
         log::info!("{s}");
         e.set_status(s);
@@ -41,6 +57,13 @@ fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings
         Some((Err(e), p)) => log::error!("Impossible d'écrire {} : {e}", p.display()),
         _ => {}
     }
+    if let Some(dir) = find_install(&settings.read().unwrap_or_else(|e| e.into_inner()).install_dirs()) {
+        match ensure_no_log_size_limit(&dir) {
+            Ok(true) => log::info!("Limite de taille des journaux retirée ({})", dir.join("client.config").display()),
+            Ok(false) => {}
+            Err(e) => log::info!("client.config non modifiable ({e}) : la coupure du Power.log est gérée à la lecture"),
+        }
+    }
 
     let mut tail: Option<Tail> = None;
     let mut last_look = Instant::now() - LOOK_FOR_LOG_EVERY;
@@ -51,7 +74,7 @@ fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings
     loop {
         if last_look.elapsed() >= LOOK_FOR_LOG_EVERY {
             last_look = Instant::now();
-            let dirs: Vec<PathBuf> = settings.read().unwrap().install_dirs();
+            let dirs: Vec<PathBuf> = settings.read().unwrap_or_else(|e| e.into_inner()).install_dirs();
             match find_power_log(&dirs) {
                 Some(path) if tail.as_ref().map_or(true, |t| t.path != path) => {
                     tail = open_and_catch_up(&engine, path);
@@ -69,9 +92,14 @@ fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings
         }
 
         if let Some(t) = tail.as_mut() {
+            match t.check_rotated() {
+                Ok(true) => log::info!("Power.log coupé par Hearthstone (limite de taille) : lecture reprise au début"),
+                Ok(false) => {}
+                Err(e) => log::warn!("Vérification du Power.log impossible : {e}"),
+            }
             match t.read_lines() {
                 Ok(lines) if !lines.is_empty() => {
-                    engine.lock().unwrap().feed(&lines, true);
+                    engine.lock().unwrap_or_else(|e| e.into_inner()).feed(&lines, true);
                     last_data = Instant::now();
                     idle_sent = false;
                 }
@@ -83,12 +111,15 @@ fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings
             }
         }
         if !idle_sent && last_data.elapsed() >= IDLE_AFTER {
-            engine.lock().unwrap().idle(true);
+            engine.lock().unwrap_or_else(|e| e.into_inner()).idle(true);
             idle_sent = true;
         }
 
+        // Résultats du conseiller de taverne, calculés dans son propre thread.
+        engine.lock().unwrap_or_else(|e| e.into_inner()).poll();
+
         if last_emit.elapsed() >= EMIT_EVERY {
-            let mut e = engine.lock().unwrap();
+            let mut e = engine.lock().unwrap_or_else(|e| e.into_inner());
             if e.take_dirty() {
                 let payload = serde_json::to_value(e.payload()).unwrap_or_default();
                 drop(e);
@@ -111,7 +142,7 @@ fn open_and_catch_up(engine: &Mutex<Engine>, path: PathBuf) -> Option<Tail> {
     };
     let started = Instant::now();
     let lines = t.read_lines().unwrap_or_default();
-    let mut e = engine.lock().unwrap();
+    let mut e = engine.lock().unwrap_or_else(|e| e.into_inner());
     e.reset();
     e.feed(&lines, false);
     e.idle(false);

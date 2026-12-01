@@ -10,6 +10,8 @@
 //! - chaque joueur du lobby a un héros avec PLAYER_ID (1..8), PV, armure, niveau, place ;
 //! - le serveur résout le combat en ~0,2 s alors que l'animation dure ~30 s.
 
+pub mod advisor;
+pub mod pool;
 pub mod tracker;
 pub mod view;
 

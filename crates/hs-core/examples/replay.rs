@@ -13,15 +13,47 @@ fn main() {
         *cards.write().unwrap() = CardDb::from_json(&std::fs::read(&args[0]).unwrap()).unwrap();
         let mut eng = Engine::new(cards.clone());
         eng.on_cards_loaded(&db);
+        if let Ok(d) = std::env::var("RECORD") {
+            eng.set_record_dir(d.into());
+        }
         let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).to_string();
         let lines: Vec<&str> = text.lines().collect();
         let t0 = std::time::Instant::now();
         let mut last_combat_ts = 0;
         let mut last_acc_ts = 0;
         let (mut n, mut hits) = (0, 0);
+        let mut last_odds_ts = 0;
+        let show_plans = std::env::var("PLAN").is_ok();
         for chunk in lines.chunks(200) {
             eng.feed(chunk, true);
             eng.idle(true);
+            if show_plans {
+                let odds_ts = eng.payload().advice.iter().find(|a| a.key == "odds").map_or(0, |a| a.ts);
+                if odds_ts != last_odds_ts {
+                    last_odds_ts = odds_ts;
+                    let t = std::time::Instant::now();
+                    while t.elapsed().as_secs() < 5 {
+                        eng.poll();
+                        if let Some(a) = eng.payload().advice.iter().find(|a| a.key == "plan" && a.ts >= odds_ts) {
+                            let r = &a.data["rec"];
+                            println!("  [{}] {} | {} plans eval, {} combats, {:.0} ms", a.title, a.text, r["alternatives"].as_array().map_or(0, |v| v.len()), r["combats"], r["micros"].as_f64().unwrap_or(0.0) / 1000.0);
+                            for o in r["offers"].as_array().into_iter().flatten() {
+                                println!("      {:<28} delta {:+6.2}  win {:+5.0}%{}{}", o["name"].as_str().unwrap_or(""), o["delta"].as_f64().unwrap_or(0.0), o["win_delta"].as_f64().unwrap_or(0.0) * 100.0, if o["triple"].as_bool() == Some(true) { " TRIPLE" } else { "" }, if o["in_best"].as_bool() == Some(true) { " *" } else { "" });
+                            }
+                            if let Ok(dump) = std::env::var("DUMP") {
+                                // DUMP=<tour>:<fichier> : payload complet pour tester l'interface
+                                let (t, f) = dump.split_once(':').unwrap_or(("0", "payload.json"));
+                                let full = eng.payload().state.and_then(|s| s.tavern).map_or(0, |t| t.offers.len()) >= 4;
+                                if r["turn"].as_i64() == t.parse().ok() && full && !std::path::Path::new(f).exists() {
+                                    std::fs::write(f, serde_json::to_string(&eng.payload()).unwrap()).unwrap();
+                                }
+                            }
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            }
             let p = eng.payload();
             for a in &p.advice {
                 if a.key == "combat" && a.ts != last_combat_ts {

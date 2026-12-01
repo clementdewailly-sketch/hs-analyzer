@@ -23,12 +23,12 @@ struct AppState {
 
 #[tauri::command]
 fn get_payload(state: State<AppState>) -> serde_json::Value {
-    serde_json::to_value(state.engine.lock().unwrap().payload()).unwrap_or_default()
+    serde_json::to_value(state.engine.lock().unwrap_or_else(|e| e.into_inner()).payload()).unwrap_or_default()
 }
 
 #[tauri::command]
 fn get_settings(state: State<AppState>) -> Settings {
-    state.settings.read().unwrap().clone()
+    state.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Enregistre le dossier de Hearthstone choisi par l'utilisateur.
@@ -36,7 +36,7 @@ fn get_settings(state: State<AppState>) -> Settings {
 fn set_hearthstone_dir(state: State<AppState>, dir: String) -> Result<bool, String> {
     let dir = dir.trim().trim_matches('"').to_string();
     let found = PathBuf::from(&dir).join("Logs").is_dir() || PathBuf::from(&dir).join("Hearthstone.exe").is_file();
-    let mut s = state.settings.write().unwrap();
+    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
     s.hearthstone_dir = if dir.is_empty() { None } else { Some(dir) };
     s.save(&state.settings_path).map_err(|e| e.to_string())?;
     Ok(found)
@@ -89,7 +89,10 @@ pub fn run() {
             let settings = Arc::new(RwLock::new(Settings::load(&settings_path)));
 
             let cards = Arc::new(RwLock::new(CardDb::default()));
-            let engine = Arc::new(Mutex::new(Engine::new(cards.clone())));
+            let mut eng = Engine::new(cards.clone());
+            // Chaque partie est enregistrée tour par tour (base des futurs debriefs).
+            eng.set_record_dir(app.path().app_local_data_dir()?.join("parties"));
+            let engine = Arc::new(Mutex::new(eng));
             app.manage(AppState { engine: engine.clone(), settings: settings.clone(), settings_path });
 
             // Base de cartes en arrière-plan : l'app démarre tout de suite, les noms arrivent ensuite.
@@ -97,8 +100,8 @@ pub fn run() {
                 let (cards, engine) = (cards.clone(), engine.clone());
                 std::thread::spawn(move || {
                     if let Some(db) = cards::load(&cache_dir) {
-                        engine.lock().unwrap().on_cards_loaded(&db);
-                        *cards.write().unwrap() = db;
+                        engine.lock().unwrap_or_else(|e| e.into_inner()).on_cards_loaded(&db);
+                        *cards.write().unwrap_or_else(|e| e.into_inner()) = db;
                     }
                 });
             }
