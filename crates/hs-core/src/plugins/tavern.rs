@@ -12,6 +12,7 @@ use serde_json::json;
 use super::{Ctx, Plugin};
 use crate::bg::advisor::{self, Opponent, Recommendation, RecruitInput, Step};
 use crate::bg::pool::{Odds, Pool};
+use crate::bg::projection;
 use crate::bg::{BgEvent, BgState, MinionView};
 use crate::sim::engine::{race_bits, RACES};
 use crate::sim::{Effects, Side};
@@ -85,43 +86,71 @@ fn spawn_worker(fx: Arc<RwLock<Effects>>) -> (Sender<Job>, Receiver<Done>) {
     (job_tx, done_rx)
 }
 
-/// Adversaires de référence : le prochain d'abord, puis les boards vus le plus récemment.
-fn opponents(st: &BgState, ctx: &Ctx) -> Vec<Opponent> {
+/// Adversaires de référence et fiches du lobby.
+///
+/// Chaque board connu est projeté jusqu'à maintenant (niveau, triples, série, types) :
+/// le prochain adversaire compte avec ses trois scénarios, les autres avec le médian.
+fn opponents(st: &BgState, ctx: &Ctx, pool: &Pool) -> (Vec<Opponent>, Vec<serde_json::Value>) {
     let next = st.next_opponent.as_ref().map(|h| h.player_id);
+    let me = st.me.as_ref().map(|h| h.player_id);
+    let mate = st.teammate;
+    let odds = Odds::new(pool, ctx.tracker.lobby_races(), &Default::default());
+    let known = ctx.tracker.known_boards();
     let mut list: Vec<(bool, i64, Opponent)> = Vec::new();
-    for (pid, kb) in ctx.tracker.known_boards() {
-        let Some(hero) = st.leaderboard.iter().find(|h| h.player_id == *pid) else { continue };
-        if hero.dead || hero.hp <= 0 || kb.board.is_empty() {
-            continue;
+    let mut intel = Vec::new();
+    for hero in st.leaderboard.iter().filter(|h| Some(h.player_id) != me && Some(h.player_id) != mate && !h.dead && h.hp > 0) {
+        let is_next = next == Some(hero.player_id) || (next.is_some() && st.next_opponent_mate == Some(hero.player_id));
+        let kb = known.get(&hero.player_id).filter(|kb| !kb.board.is_empty());
+        let now = projection::Now { turn: st.turn, tier: hero.tier, triples: hero.triples, streak: hero.streak };
+        let scenarios = kb.map(|kb| projection::project(kb, &now, &odds, pool, ctx.fx, st.turn as u64 * 131 + hero.player_id as u64)).unwrap_or_default();
+        let races: Vec<&str> = kb.map_or(Vec::new(), |kb| main_races(&kb.board));
+        intel.push(json!({
+            "player_id": hero.player_id,
+            "name": hero.name,
+            "art": hero.art,
+            "tier": hero.tier,
+            "hp": hero.hp,
+            "triples": hero.triples,
+            "streak": hero.streak,
+            "next": is_next,
+            "races": races,
+            "seen_turn": kb.map(|kb| kb.turn),
+            "seen_size": kb.map_or(0, |kb| kb.board.len()),
+            "seen_stats": kb.map_or(0, |kb| kb.board.iter().map(|m| m.atk + m.hp).sum::<i32>()),
+            "scenarios": projection::views(&scenarios),
+        }));
+        let Some(kb) = kb else { continue };
+        let stale = if st.turn - kb.turn >= 4 { 0.5 } else { 1.0 };
+        for s in scenarios.iter().filter(|s| is_next || s.label == "médian" || s.label == "vu") {
+            let side = Side {
+                board: s.board.clone(),
+                tier: hero.tier.max(1) as i32,
+                hero_hp: hero.hp.max(1) as i32,
+                gem_bonus: kb.gem_bonus,
+                hero_power: kb.hero_power.as_ref().map_or(String::new(), |p| p.card_id.clone()),
+                hp_sdn: kb.hero_power.as_ref().map_or([0; 4], |p| p.sdn),
+                turn: st.turn as i32,
+                ..Default::default()
+            };
+            let weight = if is_next { 2.0 * s.weight } else { 1.0 } * stale;
+            let name = if is_next && s.label != "vu" { format!("{} ({})", hero.name, s.label) } else { hero.name.clone() };
+            list.push((is_next, kb.turn, Opponent { name, weight, side }));
         }
-        // Le board a grandi depuis qu'on l'a vu : petite estimation de croissance.
-        let age = (st.turn - kb.turn - 1).clamp(0, 3) as i32;
-        let board = kb
-            .board
-            .iter()
-            .map(|m| {
-                let mut s = m.to_sim(ctx.fx);
-                s.atk += age;
-                s.hp += age;
-                s
-            })
-            .collect();
-        let is_next = next == Some(*pid);
-        let side = Side {
-            board,
-            tier: hero.tier.max(1) as i32,
-            hero_hp: hero.hp.max(1) as i32,
-            gem_bonus: kb.gem_bonus,
-            hero_power: kb.hero_power.as_ref().map_or(String::new(), |p| p.card_id.clone()),
-            hp_sdn: kb.hero_power.as_ref().map_or([0; 4], |p| p.sdn),
-            turn: st.turn as i32,
-            ..Default::default()
-        };
-        let weight = if is_next { 2.0 } else { 1.0 } * if st.turn - kb.turn >= 4 { 0.5 } else { 1.0 };
-        list.push((is_next, kb.turn, Opponent { name: hero.name.clone(), weight, side }));
     }
     list.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    list.into_iter().map(|(_, _, o)| o).collect()
+    (list.into_iter().map(|(_, _, o)| o).collect(), intel)
+}
+
+/// Types qui reviennent au moins deux fois sur un board (les plus fréquents d'abord).
+fn main_races(board: &[MinionView]) -> Vec<&'static str> {
+    let mut counts: Vec<(&'static str, usize)> = RACES[..11]
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (*r, board.iter().filter(|m| race_bits(&m.races) & (1 << i) != 0).count()))
+        .filter(|(_, n)| *n >= 2)
+        .collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts.into_iter().take(2).map(|(r, _)| r).collect()
 }
 
 fn key(inp: &RecruitInput) -> String {
@@ -221,6 +250,7 @@ impl Plugin for Tavern {
                 let st = ctx.tracker.state(ctx.game);
                 let Some(tav) = st.tavern.clone() else { return };
                 let pool = self.pool(ctx.fx);
+                let (opponents, intel) = opponents(&st, ctx, &pool);
                 let mut seen: Vec<&MinionView> = st.board.iter().chain(&st.hand).collect();
                 for kb in ctx.tracker.known_boards().values() {
                     seen.extend(kb.board.iter());
@@ -239,9 +269,10 @@ impl Plugin for Tavern {
                     gem_bonus: st.gem_bonus,
                     hero_power: st.hero_power.as_ref().map_or(String::new(), |p| p.card_id.clone()),
                     hp_sdn: st.hero_power.as_ref().map_or([0; 4], |p| p.sdn),
-                    opponents: opponents(&st, ctx),
+                    opponents,
                     lobby: ctx.tracker.lobby_races(),
                 };
+                ctx.advise(NAME, "lobby", "Le lobby".into(), String::new(), "info", json!({ "kind": "lobby", "turn": st.turn, "players": intel }));
                 let k = key(&input);
                 if k == self.last_key || tav.offers.is_empty() {
                     return;

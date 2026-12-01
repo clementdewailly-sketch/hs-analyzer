@@ -29,6 +29,11 @@ pub struct MinionView {
     /// Valeurs variables de la carte ({0}..{3})
     pub sdn: [i32; 4],
     pub rally: bool,
+    /// Coût en taverne (3 par défaut)
+    pub cost: i32,
+    /// Types cités dans le texte de la carte (synergies)
+    #[serde(skip)]
+    pub refs: u16,
 }
 
 impl MinionView {
@@ -67,6 +72,10 @@ pub struct HeroView {
     pub place: i64,
     pub dead: bool,
     pub art: String,
+    /// Triples réalisés dans la partie
+    pub triples: i64,
+    /// Série en cours : > 0 combats sans défaite, < 0 défaites d'affilée
+    pub streak: i32,
 }
 
 /// Pouvoir héroïque ou bibelot.
@@ -96,6 +105,9 @@ pub struct CombatSnapshot {
     pub damage_cap: i64,
     /// Duo : les quatre bandes, dans l'ordre de passage
     pub duo: Option<DuoSnapshot>,
+    /// Board de l'adversaire vu la fois précédente (pour mesurer sa progression)
+    #[serde(skip)]
+    pub opp_prev: Option<KnownBoard>,
 }
 
 /// Une bande de Duo : le joueur, son héros, son board.
@@ -136,6 +148,9 @@ pub struct KnownBoard {
     pub board: Vec<MinionView>,
     pub hero_power: Option<PowerView>,
     pub gem_bonus: (i32, i32),
+    /// Niveau de taverne et triples du joueur quand on a vu ce board
+    pub tier: i64,
+    pub triples: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -161,6 +176,11 @@ pub struct BgState {
     /// Découverte en attente du choix du joueur
     pub discover: Option<Discover>,
     pub duo: bool,
+    /// Illustration du tavernier choisi par le joueur (Bob ou un de ses costumes)
+    pub bartender: String,
+    /// Duo : PLAYER_ID du coéquipier et du coéquipier du prochain adversaire
+    pub teammate: Option<i64>,
+    pub next_opponent_mate: Option<i64>,
 }
 
 /// Taverne de Bob pendant le recrutement.

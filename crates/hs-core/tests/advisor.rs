@@ -3,7 +3,8 @@ use std::collections::HashMap;
 
 use hs_core::bg::advisor::{advise, curve_tier, Opponent, RecruitInput};
 use hs_core::bg::pool::{hypergeom_any, Odds, Pool, COPIES};
-use hs_core::bg::MinionView;
+use hs_core::bg::projection::{self, Now};
+use hs_core::bg::{KnownBoard, MinionView};
 use hs_core::sim::{Effects, Side};
 
 fn view(fx: &Effects, id: &str, atk: i32, hp: i32) -> MinionView {
@@ -29,6 +30,8 @@ fn view(fx: &Effects, id: &str, atk: i32, hp: i32) -> MinionView {
         art: String::new(),
         sdn: m.sdn,
         rally: false,
+        cost: 3,
+        refs: 0,
     }
 }
 
@@ -118,4 +121,41 @@ fn early_game_runs_without_known_boards() {
     assert!(r.synthetic);
     assert!(r.best.steps.iter().any(|s| s.kind == "buy"), "acheter au tour 1 : {:?}", r.best);
     assert_eq!(curve_tier(2), 2);
+}
+
+#[test]
+fn counts_the_real_cost_of_offers() {
+    let fx = Effects::new();
+    // Deux offres à 1 pièce : avec 2 pièces, le plan peut acheter les deux.
+    let mut a = view(&fx, "BG_TID_713", 5, 5);
+    let mut b = view(&fx, "BG_TID_713", 5, 5);
+    a.cost = 1;
+    b.cost = 1;
+    let r = advise(&input(vec![], vec![a, b], 2, wall(&fx)), &Pool::from_effects(&fx), &fx);
+    let buys = r.best.steps.iter().filter(|s| s.kind == "buy").count();
+    assert_eq!(buys, 2, "{:?}", r.best.steps);
+}
+
+#[test]
+fn projects_known_boards_into_three_scenarios() {
+    let fx = Effects::new();
+    let pool = Pool::from_effects(&fx);
+    let odds = Odds::new(&pool, 0, &HashMap::new());
+    let kb = KnownBoard {
+        turn: 4,
+        board: (0..3).map(|_| view(&fx, "BG_TID_713", 3, 4)).collect(),
+        hero_power: None,
+        gem_bonus: (0, 0),
+        tier: 3,
+        triples: 0,
+    };
+    let seen = projection::project(&kb, &Now { turn: 4, tier: 3, triples: 0, streak: 0 }, &odds, &pool, &fx, 1);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].stats(), 21);
+    let sc = projection::project(&kb, &Now { turn: 8, tier: 5, triples: 1, streak: 3 }, &odds, &pool, &fx, 1);
+    assert_eq!(sc.iter().map(|s| s.label).collect::<Vec<_>>(), ["prudent", "médian", "fort"]);
+    assert!(sc[0].stats() <= sc[1].stats() && sc[1].stats() <= sc[2].stats(), "{:?}", sc.iter().map(|s| s.stats()).collect::<Vec<_>>());
+    assert!(sc.iter().all(|s| s.board.len() >= 3 && s.board.len() <= 7));
+    assert!(sc[0].stats() > 21, "le board a forcément grandi");
+    assert!(sc[1].board.iter().any(|m| m.golden), "le triple réalisé depuis apparaît");
 }

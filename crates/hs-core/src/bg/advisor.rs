@@ -27,7 +27,7 @@ const MAX_BOARD: usize = 7;
 const FAST_RUNS: u32 = 80;
 const PRECISE_RUNS: u32 = 600;
 const PRECISE_PLANS: usize = 6;
-const MAX_OPPONENTS: usize = 4;
+const MAX_OPPONENTS: usize = 6;
 const SYNTHETIC_BOARDS: usize = 6;
 
 /// Un adversaire de référence pour évaluer les boards.
@@ -153,6 +153,8 @@ struct Unit {
     golden: bool,
     worth: f64,
     from: Origin,
+    /// Types cités par le texte de la carte
+    refs: u16,
 }
 
 struct Plan {
@@ -182,6 +184,7 @@ fn unit(v: &MinionView, from: Origin, pool: &Pool, fx: &Effects) -> Unit {
         golden,
         worth: worth(v, golden),
         from,
+        refs: v.refs,
     }
 }
 
@@ -210,7 +213,8 @@ fn merge_triples(units: &mut Vec<Unit>, pool: &Pool, fx: &Effects) -> u32 {
         m.atk += copies.iter().map(|c| (c.m.atk - printed.0).max(0)).sum::<i32>();
         m.hp += copies.iter().map(|c| (c.m.hp - printed.1).max(0)).sum::<i32>();
         let worth = (m.atk + m.hp) as f64 + 2.0 * m.tier as f64 + 8.0;
-        units.push(Unit { m, name: format!("{} (doré)", copies[0].name), card_id: gid, base, golden: true, worth, from: Origin::Triple });
+        let refs = copies[0].refs;
+        units.push(Unit { m, name: format!("{} (doré)", copies[0].name), card_id: gid, base, golden: true, worth, from: Origin::Triple, refs });
         made += 1;
     }
 }
@@ -226,8 +230,9 @@ fn build_plans(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Plan> {
         }
         let gold0 = inp.gold - if upgrade { inp.upgrade_cost } else { 0 };
         for buys in 0u32..(1 << n_off) {
-            let n_buys = buys.count_ones() as i64;
-            if n_buys * 3 > gold0 + inp.board.len() as i64 {
+            // Coût réel de chaque offre (réductions, serviteurs à 1 ou 2 pièces…)
+            let cost: i64 = (0..n_off).filter(|i| buys & (1 << i) != 0).map(|i| inp.offers[i].cost.max(0) as i64).sum();
+            if cost > gold0 + inp.board.len() as i64 {
                 continue;
             }
             let mut units: Vec<Unit> = inp.board.iter().enumerate().map(|(i, v)| unit(v, Origin::Board(i), pool, fx)).collect();
@@ -266,7 +271,7 @@ fn build_plans(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Plan> {
                 continue;
             }
             let sold: Vec<&Unit> = units.iter().zip(&keep).filter(|(u, k)| !**k && matches!(u.from, Origin::Board(_))).map(|(u, _)| u).collect();
-            let gold_left = gold0 - 3 * n_buys + sold.len() as i64;
+            let gold_left = gold0 - cost + sold.len() as i64;
             if gold_left < 0 {
                 continue;
             }
@@ -382,6 +387,7 @@ fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     }
     v += p.triples as f64 * (4.0 + inp.tier as f64);
     v += p.new_pairs as f64 * 0.8;
+    v += synergy(&p.board);
     // Des stats gardées servent aussi aux combats suivants.
     v += p.board.iter().map(|u| (u.m.atk + u.m.hp) as f64).sum::<f64>() * 0.05;
     // L'or restant ne vaut que s'il permet de relancer puis d'acheter.
@@ -390,6 +396,21 @@ fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
         v += rolls as f64 * 0.4;
     }
     v
+}
+
+/// Synergies du board : chaque carte qui cite un type (« vos Murlocs », gemmes de sang…)
+/// vaut plus quand d'autres serviteurs de ce type l'accompagnent.
+fn synergy(board: &[Unit]) -> f64 {
+    const ALL: u16 = 1 << 11;
+    board
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| u.refs != 0)
+        .map(|(i, u)| {
+            let links = board.iter().enumerate().filter(|(j, v)| *j != i && (v.m.races & u.refs != 0 || v.m.races & ALL != 0)).count();
+            0.6 * links.min(4) as f64
+        })
+        .sum()
 }
 
 /// Boards plausibles quand on ne connaît encore personne (début de partie).

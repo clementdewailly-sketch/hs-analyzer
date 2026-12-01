@@ -80,6 +80,19 @@ pub struct PlanStat {
     pub ignored_results: [u32; 3],
 }
 
+/// Qualité des projections de boards adverses.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProjStat {
+    pub n: u32,
+    /// Board réel entre le scénario prudent et le fort
+    pub inside: u32,
+    /// Somme de |ln(médian / réel)| et de même pour l'ancienne méthode (+1/+1 par tour)
+    pub log_err: f64,
+    pub old_log_err: f64,
+    /// Dernières projections : (tour, héros, réel, prudent, médian, fort)
+    pub recent: Vec<(i64, String, i32, i32, i32, i32)>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Brain {
     pub version: u32,
@@ -104,6 +117,11 @@ pub struct Brain {
     pub plans: PlanStat,
     /// Journaux Hearthstone déjà appris
     pub processed_logs: HashSet<String>,
+    /// Boards adverses typiques par tour (projections)
+    #[serde(default)]
+    pub growth: crate::bg::projection::Growth,
+    #[serde(default)]
+    pub projections: ProjStat,
     #[serde(skip)]
     dir: Option<PathBuf>,
 }
@@ -140,7 +158,38 @@ impl Brain {
             b.version = VERSION;
         }
         b.dir = Some(dir.to_path_buf());
+        crate::bg::projection::set_growth(b.growth.clone());
         b
+    }
+
+    /// Un board adverse vu à ce tour : il enrichit les boards typiques.
+    pub fn observe_board(&mut self, turn: i64, board: &[MinionView]) {
+        self.growth.observe(turn, board);
+        crate::bg::projection::set_growth(self.growth.clone());
+    }
+
+    /// Compare une projection au board réellement rencontré.
+    pub fn observe_projection(&mut self, turn: i64, hero: &str, real: i32, sc: [i32; 3], old: i32) {
+        let p = &mut self.projections;
+        let lr = |x: i32| ((x.max(1) as f64) / (real.max(1) as f64)).ln().abs();
+        p.n += 1;
+        p.inside += u32::from(real >= sc[0] && real <= sc[2]);
+        p.log_err += lr(sc[1]);
+        p.old_log_err += lr(old);
+        p.recent.push((turn, hero.to_string(), real, sc[0], sc[1], sc[2]));
+        if p.recent.len() > 20 {
+            p.recent.remove(0);
+        }
+        if real > sc[2] * 2 || real * 2 < sc[0] {
+            self.issue(
+                "projection",
+                &format!("proj-{hero}-{turn}"),
+                1,
+                format!("Board de {hero} mal anticipé au tour {turn}"),
+                format!("réel {real} stats, scénarios {} / {} / {}", sc[0], sc[1], sc[2]),
+                json!({ "turn": turn, "hero": hero, "real": real, "scenarios": sc }),
+            );
+        }
     }
 
     pub fn shared(dir: &Path) -> SharedBrain {
@@ -448,6 +497,37 @@ impl Brain {
 
         let mut issues: Vec<&Issue> = self.issues.iter().collect();
         issues.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.last_ts.cmp(&a.last_ts)));
+        r.push_str("\n## Projections des boards adverses\n\n");
+        let p = &self.projections;
+        if p.n == 0 {
+            r.push_str("Pas encore de projection vérifiée (il faut recroiser un adversaire déjà vu).\n");
+        } else {
+            let f = |s: f64| (s / p.n as f64).exp();
+            r.push_str(&format!(
+                "{} projections vérifiées : board réel entre le scénario prudent et le fort dans {} des cas ; écart du scénario médian x{:.2} (ancienne méthode x{:.2}).\n\n",
+                p.n,
+                pct(p.inside as f64 / p.n as f64),
+                f(p.log_err),
+                f(p.old_log_err)
+            ));
+            r.push_str("| Tour | Héros | Réel | Prudent | Médian | Fort |\n|---|---|---|---|---|---|\n");
+            for (t, h, real, a, m, s) in p.recent.iter().rev().take(10) {
+                r.push_str(&format!("| {t} | {h} | {real} | {a} | {m} | {s} |\n"));
+            }
+        }
+        r.push_str(&format!("\nBoards adverses typiques appris ({} boards) : stats moyennes par serviteur.\n\n", self.growth.samples()));
+        r.push_str("| Tour | Vus | Bas (q25) | Médian | Haut (q80) | Taille |\n|---|---|---|---|---|---|\n");
+        for t in 1..=15 {
+            let n = self.growth.avg.get(t as usize).map_or(0, Vec::len);
+            r.push_str(&format!(
+                "| {t} | {n} | {:.1} | {:.1} | {:.1} | {:.1} |\n",
+                self.growth.quantile(t, 0.25),
+                self.growth.quantile(t, 0.5),
+                self.growth.quantile(t, 0.8),
+                self.growth.typical_size(t)
+            ));
+        }
+
         r.push_str(&format!("\n## Problèmes détectés ({})\n\n", issues.len()));
         for i in issues.iter().take(40) {
             let sev = ["", "info", "à surveiller", "probable bug"][i.severity.min(3) as usize];

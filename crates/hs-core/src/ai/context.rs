@@ -134,11 +134,22 @@ pub fn game_context(p: &Payload) -> String {
         if let Some(kb) = &s.next_opponent_board {
             line.push_str(&format!(", board vu il y a {} tour(s) : {}", s.turn - kb.turn, board(&kb.board)));
         }
-        if let Some(sim) = find(p, "combat_sim", "preview").map(|d| &d["sim"]).filter(|v| !v.is_null()) {
-            line.push_str(&format!(". Estimation contre ce board : {}", sim_line(sim)));
+        if let Some(d) = find(p, "combat_sim", "preview").filter(|d| !d["sim"].is_null()) {
+            line.push_str(&format!(". Estimation si vous combattiez maintenant (son board projeté à aujourd'hui) : {}", sim_line(&d["sim"])));
+            let sc: Vec<String> = d["scenarios"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| format!("{} ({} stats) {} de victoire", s["label"].as_str().unwrap_or(""), s["stats"], pct(s["win"].as_f64().unwrap_or(0.0))))
+                .collect();
+            if !sc.is_empty() {
+                line.push_str(&format!(" ; selon sa progression : {}", sc.join(", ")));
+            }
         }
         out.push(line + ".");
     }
+    push_lobby(&mut out, p);
+    push_teammate(&mut out, p, s.me.as_ref().map(|h| h.player_id));
     if let Some(d) = find(p, "combat_sim", "combat") {
         let opp = p.advice.iter().find(|a| a.key == "combat").map_or(String::new(), |a| a.title.clone());
         let mut line = format!("Dernier combat (tour {}) : {opp}, prédit {}", d["turn"], sim_line(&d["sim"]));
@@ -173,6 +184,83 @@ pub fn game_context(p: &Payload) -> String {
     out.join("\n")
 }
 
+fn race_fr(r: &str) -> &str {
+    match r {
+        "BEAST" => "Bêtes",
+        "DEMON" => "Démons",
+        "DRAGON" => "Dragons",
+        "ELEMENTAL" => "Élémentaires",
+        "MECHANICAL" => "Méca",
+        "MURLOC" => "Murlocs",
+        "NAGA" => "Nagas",
+        "PIRATE" => "Pirates",
+        "QUILBOAR" => "Huran",
+        "UNDEAD" => "Morts-vivants",
+        "ABERRATION" => "Aberrations",
+        _ => r,
+    }
+}
+
+/// Fiches du lobby : niveau, triples, série, types joués et projection de leur board.
+fn push_lobby(out: &mut Vec<String>, p: &Payload) {
+    let Some(players) = find(p, "tavern", "lobby").and_then(|d| d["players"].as_array()) else { return };
+    let mut lines = Vec::new();
+    for pl in players {
+        let mut l = format!("{} : taverne {}, {} PV", pl["name"].as_str().unwrap_or("?"), pl["tier"], pl["hp"]);
+        let tr = pl["triples"].as_i64().unwrap_or(0);
+        if tr > 0 {
+            l.push_str(&format!(", {tr} triple(s)"));
+        }
+        match pl["streak"].as_i64().unwrap_or(0) {
+            s if s >= 2 => l.push_str(&format!(", {s} combats sans défaite")),
+            s if s <= -2 => l.push_str(&format!(", {} défaites d'affilée", -s)),
+            _ => {}
+        }
+        let races: Vec<&str> = pl["races"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).map(race_fr).collect();
+        if !races.is_empty() {
+            l.push_str(&format!(", joue {}", races.join(" et ")));
+        }
+        if let Some(t) = pl["seen_turn"].as_i64() {
+            l.push_str(&format!(", vu au tour {t} ({} serviteurs, {} stats)", pl["seen_size"], pl["seen_stats"]));
+            let sc: Vec<String> = pl["scenarios"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["label"] != "vu")
+                .map(|s| format!("{} {} stats", s["label"].as_str().unwrap_or(""), s["stats"]))
+                .collect();
+            if !sc.is_empty() {
+                l.push_str(&format!(", board estimé aujourd'hui : {}", sc.join(" / ")));
+            }
+        } else {
+            l.push_str(", board jamais vu");
+        }
+        if pl["next"] == true {
+            l.push_str(" (prochain adversaire)");
+        }
+        lines.push(l);
+    }
+    if !lines.is_empty() {
+        out.push(format!("Lobby (estimations, pas des certitudes) :\n- {}", lines.join("\n- ")));
+    }
+}
+
+/// Duo : le board du coéquipier vu au dernier combat.
+fn push_teammate(out: &mut Vec<String>, p: &Payload, me: Option<i64>) {
+    let Some(duo) = find(p, "combat_sim", "combat").map(|d| &d["duo"]).filter(|d| !d.is_null()) else { return };
+    for f in duo["mine"].as_array().into_iter().flatten().filter(|f| f["player_id"].as_i64() != me) {
+        let b: Vec<String> = f["board"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| format!("{}{} {}/{}", m["name"].as_str().unwrap_or("?"), if m["golden"] == true { " doré" } else { "" }, m["atk"], m["hp"]))
+            .collect();
+        let name = f["hero"]["name"].as_str().unwrap_or("ton coéquipier");
+        let b = if b.is_empty() { "vide".to_string() } else { b.join(", ") };
+        out.push(format!("Coéquipier {name}, board au dernier combat : {b}."));
+    }
+}
+
 fn push_ai(out: &mut Vec<String>, p: &Payload) {
     let Some(ai) = &p.ai else { return };
     let mut line = format!("Mémoire de l'IA : {} combats et {} parties appris", ai["combats"], ai["games"]);
@@ -197,4 +285,5 @@ Règles : réponds court (2 à 4 phrases sauf si on te demande des détails) ; t
 appuie-toi uniquement sur les faits de la partie fournis ci-dessous et sur les règles générales de Battlegrounds ; \
 n'invente jamais de carte, de chiffre ou d'adversaire ; si une information manque, dis-le simplement. \
 Les pourcentages viennent du simulateur de l'app : cite-les quand ils aident. \
+Les boards adverses « estimés aujourd'hui » sont des projections (peu avancé / normal / très avancé) faites à partir du dernier board vu, du niveau, des triples et des séries : présente-les comme des estimations, et sers-t'en pour dire quel adversaire est menaçant et comment adapter le board. \
 Tu conseilles seulement, tu ne joues jamais à la place du joueur.";

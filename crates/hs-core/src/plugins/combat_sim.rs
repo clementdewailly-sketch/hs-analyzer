@@ -7,6 +7,8 @@ use serde_json::json;
 
 use super::{Ctx, Plugin};
 use crate::bg::{BgEvent, CombatSnapshot, DuoFighter, HeroView, MinionView, Outcome, PowerView};
+use crate::bg::pool::{Odds, Pool};
+use crate::bg::projection;
 use crate::sim::{simulate, Effects, Side, SimSummary};
 
 const NAME: &str = "combat_sim";
@@ -19,11 +21,12 @@ pub struct CombatSim {
     n: u32,
     hits: u32,
     brier: f64,
+    pool: Option<std::sync::Arc<Pool>>,
 }
 
 impl CombatSim {
     pub fn new(runs: u32) -> Self {
-        CombatSim { runs, pending: None, last: None, n: 0, hits: 0, brier: 0.0 }
+        CombatSim { runs, pending: None, last: None, n: 0, hits: 0, brier: 0.0, pool: None }
     }
 }
 
@@ -283,16 +286,47 @@ impl CombatSim {
             },
             ctx.fx,
         );
-        let r = simulate(&me, &opp, ctx.fx, self.runs, 0, None);
         let ago = st.turn - known.turn;
         let um = unmodeled(ctx.fx, &[&st.board, &known.board]);
+        if ago <= 0 {
+            let r = simulate(&me, &opp, ctx.fx, self.runs, 0, None);
+            ctx.advise(
+                NAME,
+                "preview",
+                format!("Si tu affrontais {} maintenant", next.name),
+                format!("Contre son board actuel. {}", describe(&r, &um)),
+                level(&r),
+                json!({ "kind": "sim", "sim": r, "estimate": true }),
+            );
+            return;
+        }
+        // Board vu il y a quelques tours : on le projette jusqu'à aujourd'hui (trois scénarios).
+        if self.pool.as_ref().is_none_or(|p| p.is_empty()) {
+            self.pool = Some(std::sync::Arc::new(Pool::from_effects(ctx.fx)));
+        }
+        let pool = self.pool.clone().unwrap_or_default();
+        let odds = Odds::new(&pool, ctx.tracker.lobby_races(), &Default::default());
+        let now = projection::Now { turn: st.turn, tier: next.tier, triples: next.triples, streak: next.streak };
+        let sc = projection::project(known, &now, &odds, &pool, ctx.fx, st.turn as u64 * 131 + next.player_id as u64);
+        let mut main = None;
+        let mut scenarios = Vec::new();
+        for s in &sc {
+            let mut o = opp.clone();
+            o.board = s.board.clone();
+            let r = simulate(&me, &o, ctx.fx, (self.runs / 2).max(500), 0, None);
+            scenarios.push(json!({ "label": s.label, "weight": s.weight, "stats": s.stats(), "size": s.board.len(), "win": r.win, "tie": r.tie, "loss": r.loss }));
+            if s.label == "médian" {
+                main = Some(r);
+            }
+        }
+        let Some(r) = main else { return };
         ctx.advise(
             NAME,
             "preview",
             format!("Si tu affrontais {} maintenant", next.name),
-            format!("Contre son board d'il y a {ago} tour(s), il a sûrement progressé depuis. {}", describe(&r, &um)),
+            format!("Son board vu il y a {ago} tour(s), projeté à aujourd'hui (progression normale). {}", describe(&r, &um)),
             level(&r),
-            json!({ "kind": "sim", "sim": r, "estimate": true }),
+            json!({ "kind": "sim", "sim": r, "estimate": true, "scenarios": scenarios, "seen_turn": known.turn }),
         );
     }
 }

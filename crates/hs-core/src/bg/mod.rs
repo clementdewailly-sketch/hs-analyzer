@@ -12,6 +12,7 @@
 
 pub mod advisor;
 pub mod pool;
+pub mod projection;
 pub mod tracker;
 pub mod view;
 

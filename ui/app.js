@@ -103,7 +103,8 @@ function render(p) {
   const fighting = s.phase === "combat" && fight && fight.data.turn === s.turn;
 
   renderFacts(s);
-  renderLobby(s);
+  renderBartender(s);
+  renderLobby(s, find("tavern", "lobby"));
   renderStage(s, adv, fight, fighting);
   $("side").dataset.phase = s.phase;
   renderHeroes(s, find("ai", "heroes"));
@@ -130,16 +131,45 @@ function renderFacts(s) {
     ${s.duo ? `<span class="phase duo" title="Les conseils sont calculés comme en solo pour l'instant">Mode Duo, conseils approximatifs</span>` : ""}`);
 }
 
-function renderLobby(s) {
+// Le portrait du tavernier choisi dans le jeu (Bob ou un de ses costumes).
+function renderBartender(s) {
+  const art = s.bartender || "";
+  document.querySelectorAll(".bob-face").forEach((el) => {
+    if (el.dataset.art === art) return;
+    el.dataset.art = art;
+    el.style.backgroundImage = art ? `url('${art}')` : "";
+    el.classList.toggle("has-art", !!art);
+  });
+}
+
+const SCEN = { prudent: "Peu avancé", "médian": "Progression normale", fort: "Très avancé" };
+const streakText = (n) => n >= 2 ? `${n} combats sans défaite` : n <= -2 ? `${-n} défaites d'affilée` : "";
+
+function renderLobby(s, lobby) {
   const nextId = s.phase !== "over" && s.next_opponent && s.next_opponent.player_id;
   const myId = s.me && s.me.player_id;
+  const intel = {};
+  for (const p of (lobby && lobby.data.turn === s.turn && lobby.data.players) || []) intel[p.player_id] = p;
   setHTML($("heroes"), (s.leaderboard || []).map((h) => {
     const me = h.player_id === myId;
     const next = h.player_id === nextId;
-    const sub = me ? `<small class="tag">Toi</small>` : next ? `<small class="tag">Prochain adversaire</small>` : h.dead ? `<small>Éliminé</small>` : `<small>Taverne ${h.tier}</small>`;
-    return `<li class="hero${me ? " me" : ""}${next ? " next" : ""}${h.dead ? " dead" : ""}">
+    const p = intel[h.player_id];
+    const races = p ? p.races.map((r) => RACE[r] || r).join(", ") : "";
+    const med = p && p.scenarios.find((x) => x.label === "médian" || x.label === "vu");
+    const facts = [races, med ? `≈ ${med.stats} stats` : ""].filter(Boolean).join(" · ");
+    const sub = me ? `<small class="tag">Toi</small>` : next ? `<small class="tag">Prochain adversaire</small>` : h.dead ? `<small>Éliminé</small>`
+      : `<small>Taverne ${h.tier}${facts ? ` · ${esc(facts)}` : ""}</small>`;
+    const tip = p ? [
+      `Taverne ${h.tier}`, h.triples ? `${h.triples} triple${h.triples > 1 ? "s" : ""}` : "", streakText(h.streak),
+      races ? `Joue ${races}` : "",
+      p.seen_turn != null ? `Board vu au tour ${p.seen_turn} : ${p.seen_size} serviteurs, ${p.seen_stats} stats` : "Board jamais vu",
+      p.scenarios.length === 3 ? `Estimé aujourd'hui : ${p.scenarios.map((x) => x.stats).join(" / ")} stats (peu avancé / normal / fort)` : "",
+    ].filter(Boolean).join("\n") : "";
+    const streak = !me && !h.dead && Math.abs(h.streak) >= 2
+      ? `<span class="streak ${h.streak > 0 ? "up" : "down"}" title="${streakText(h.streak)}">${h.streak > 0 ? "+" : "−"}${Math.abs(h.streak)}</span>` : "";
+    return `<li class="hero${me ? " me" : ""}${next ? " next" : ""}${h.dead ? " dead" : ""}"${tip ? ` title="${esc(tip)}"` : ""}>
       <span class="rank">${h.place || ""}</span>
-      <span class="portrait" style="background-image:url('${esc(h.art)}')"><span class="lvl" title="Taverne ${h.tier}">${h.tier}</span></span>
+      <span class="portrait" style="background-image:url('${esc(h.art)}')"><span class="lvl" title="Taverne ${h.tier}">${h.tier}</span>${streak}</span>
       <span class="who"><b>${esc(h.name)}</b>${sub}</span>
       <span class="health" title="${h.hp} PV${h.armor ? ` dont ${h.armor} d'armure` : ""}">${icon("i-drop")}<b>${h.hp}</b></span></li>`;
   }).join(""));
@@ -243,7 +273,7 @@ function renderPlan(s, adv) {
   setHTML($("plan-odds"), `<b class="big ${tone}">${pct(b.win)} %</b><span>${side}</span>`);
   let sub = rec.synthetic
     ? "Simulé contre des boards types de ce tour, tes adversaires étant encore inconnus"
-    : `Simulé contre ${rec.opponents.join(", ")}`;
+    : `Simulé contre ${[...new Set(rec.opponents.map((n) => n.replace(/ \((prudent|médian|fort)\)$/, "")))].join(", ")}, boards projetés à aujourd'hui`;
   sub += ` (${num(rec.combats)} combats en ${Math.max(1, Math.round(rec.micros / 1000))} ms).`;
   if (b.lethal >= 0.01) sub = `Risque de mort ${pct(b.lethal)} %. ` + sub;
   sub += " Les cris de guerre et les effets d'or ne sont pas encore évalués.";
@@ -286,6 +316,9 @@ function renderNext(s, preview) {
   scale($("next-scale"), sim);
   $("next-text").textContent = sim ? preview.text : "Sa force sera estimée dès qu'on aura vu son board.";
   setHTML($("next-board"), kb ? board(kb.board, "") : "");
+  const sc = (sim && preview.data.scenarios) || [];
+  setHTML($("next-scen"), sc.map((x) => `<li class="${x.label === "médian" ? "mid" : ""}"><small>${SCEN[x.label] || esc(x.label)}</small>
+    <b>${pct(x.win)} %</b><span>${x.stats} stats</span></li>`).join(""));
 }
 
 function renderOdds(s, odds) {

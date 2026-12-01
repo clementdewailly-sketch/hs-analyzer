@@ -60,6 +60,8 @@ pub struct BgTracker {
     combat: Option<PendingCombat>,
     /// PLAYER_ID adverse -> dernier board vu
     last_boards: HashMap<i64, KnownBoard>,
+    /// PLAYER_ID -> série en cours (> 0 sans défaite, < 0 défaites)
+    streaks: HashMap<i64, i32>,
     history: Vec<CombatOutcome>,
     place: Option<i64>,
     board_dirty: bool,
@@ -85,6 +87,7 @@ impl BgTracker {
             turn: 0,
             combat: None,
             last_boards: HashMap::new(),
+            streaks: HashMap::new(),
             history: Vec::new(),
             place: None,
             board_dirty: false,
@@ -177,6 +180,8 @@ impl BgTracker {
                 e.int("TAG_SCRIPT_DATA_NUM_4") as i32,
             ],
             rally: e.flag("BACON_RALLY"),
+            cost: if e.tags.contains_key("COST") { e.int("COST") as i32 } else { 3 },
+            refs: db.refs(&e.card_id),
         }
     }
 
@@ -298,6 +303,8 @@ impl BgTracker {
             place: h.int("PLAYER_LEADERBOARD_PLACE"),
             dead: hero_hp(h) <= 0,
             art: db.art(&h.card_id),
+            triples: h.int("PLAYER_TRIPLES"),
+            streak: self.streaks.get(&h.int("PLAYER_ID")).copied().unwrap_or(0),
         }
     }
 
@@ -439,19 +446,25 @@ impl BgTracker {
             trinkets: [my_tr, opp_tr],
             damage_cap: g.game_entity().map_or(0, |e| e.int("BACON_COMBAT_DAMAGE_CAP")),
             duo,
+            opp_prev: self.last_boards.get(&opp_id).cloned(),
         };
         self.note_races(&snap.opp_board);
+        let seen = |pid: i64| lb.get(&pid).map_or((0, 0), |h| (h.int("PLAYER_TECH_LEVEL"), h.int("PLAYER_TRIPLES")));
         // Duo : on retient les boards des deux adversaires (le premier est enregistré plus bas).
         if let Some(d) = &snap.duo {
             for f in d.theirs.iter().skip(1).filter(|f| !f.board.is_empty()) {
                 self.note_races(&f.board);
-                self.last_boards.insert(f.player_id, KnownBoard { turn, board: f.board.clone(), hero_power: f.power.clone(), gem_bonus: (0, 0) });
+                self.last_boards.insert(f.player_id, {
+                    let (tier, triples) = seen(f.player_id);
+                    KnownBoard { turn, board: f.board.clone(), hero_power: f.power.clone(), gem_bonus: (0, 0), tier, triples }
+                });
             }
         }
         if opp_id > 0 {
+            let (tier, triples) = seen(opp_id);
             self.last_boards.insert(
                 opp_id,
-                KnownBoard { turn, board: opp_board, hero_power: snap.hero_powers[1].clone(), gem_bonus: snap.gem_bonus[1] },
+                KnownBoard { turn, board: opp_board, hero_power: snap.hero_powers[1].clone(), gem_bonus: snap.gem_bonus[1], tier, triples },
             );
         }
         self.events.push(BgEvent::CombatStart(Box::new(snap)));
@@ -508,11 +521,15 @@ impl BgTracker {
                 let mut mine: Vec<&str> = my_board.iter().map(|m| m.card_id.as_str()).collect();
                 tail.sort_unstable();
                 mine.sort_unstable();
-                if tail == mine {
+                // Plus de 7 serviteurs : c'est forcément ma copie, même si une carte a changé depuis.
+                if tail == mine || last.1.len() > 7 {
                     let n = last.1.len() - k;
                     last.1.truncate(n);
                 }
             }
+        }
+        for gr in groups.iter_mut() {
+            gr.1.truncate(7);
         }
         let fighter = |pid: i64, board: Vec<MinionView>, power: Option<PowerView>| {
             let mut hero = lb.get(&pid).map(|h| self.hero_view(db, h));
@@ -564,6 +581,13 @@ impl BgTracker {
             _ if dealt > 0 => (Outcome::Win, dealt),
             _ => (Outcome::Tie, 0),
         };
+        // Séries de tout le lobby : un joueur qui a perdu des PV a perdu son combat.
+        for (pid, before) in &c.hp_before {
+            let Some(now) = hp_now(*pid) else { continue };
+            let s = self.streaks.entry(*pid).or_insert(0);
+            let lost = if *pid == my_pid { matches!(result, Outcome::Loss) } else { now < *before };
+            *s = if lost { (*s).min(0) - 1 } else { (*s).max(0) + 1 };
+        }
         let o = CombatOutcome { turn: c.turn, result, damage, opponent_id: c.opponent_id };
         self.history.push(o.clone());
         self.events.push(BgEvent::CombatEnd(o.clone()));
@@ -647,6 +671,14 @@ impl BgTracker {
             hero_choice: self.hero_choice.clone().filter(|h| h.chosen.is_none()),
             discover: self.discover.clone(),
             duo: g.game_type.contains("DUO"),
+            teammate: lp.map(|p| p.int("BACON_DUO_TEAMMATE_PLAYER_ID")).filter(|id| *id > 0),
+            next_opponent_mate: lp.map(|p| p.int("NEXT_OPPONENT_TEAMMATE_PLAYER_ID")).filter(|id| *id > 0),
+            bartender: {
+                let dbf = lp.map(|p| p.int("BACON_BARTENDER_CARD_ID")).filter(|d| *d > 0).or_else(|| {
+                    g.entities.values().map(|e| e.int("BACON_BARTENDER_CARD_ID")).find(|d| *d > 0)
+                });
+                dbf.map(|d| db.art_by_dbf(d)).filter(|a| !a.is_empty()).unwrap_or_else(|| db.art("TB_BaconShopBob"))
+            },
         }
     }
 }

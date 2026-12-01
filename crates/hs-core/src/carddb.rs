@@ -39,6 +39,8 @@ pub struct Card {
     pub mechanics: Vec<String>,
     #[serde(default, deserialize_with = "nullable")]
     pub is_battlegrounds_pool_minion: bool,
+    #[serde(default, deserialize_with = "nullable")]
+    pub text: String,
 }
 
 #[derive(Default)]
@@ -90,6 +92,32 @@ impl CardDb {
             Some(c) => c.race.iter().cloned().collect(),
             None => vec![],
         }
+    }
+
+    /// Types cités dans le texte de la carte (« vos Murlocs », « gemmes de sang »…).
+    pub fn refs(&self, id: &str) -> u16 {
+        const WORDS: [(&str, &str); 12] = [
+            ("bête", "BEAST"),
+            ("démon", "DEMON"),
+            ("dragon", "DRAGON"),
+            ("élémentaire", "ELEMENTAL"),
+            ("méca", "MECHANICAL"),
+            ("murloc", "MURLOC"),
+            ("naga", "NAGA"),
+            ("pirate", "PIRATE"),
+            ("huran", "QUILBOAR"),
+            ("gemme", "QUILBOAR"),
+            ("mort-vivant", "UNDEAD"),
+            ("aberration", "ABERRATION"),
+        ];
+        let Some(c) = self.get(id) else { return 0 };
+        let t = c.text.to_lowercase().replace("morts-vivants", "mort-vivant");
+        WORDS.iter().filter(|(w, _)| t.contains(w)).fold(0, |acc, (_, r)| acc | crate::sim::engine::race_bit(r))
+    }
+
+    /// Illustration d'un ID de base de données (tavernier, etc.).
+    pub fn art_by_dbf(&self, dbf: i64) -> String {
+        self.cards.values().find(|c| c.dbf_id == dbf).map_or(String::new(), |c| self.art(&c.id))
     }
 
     pub fn tech_level(&self, id: &str) -> i32 {

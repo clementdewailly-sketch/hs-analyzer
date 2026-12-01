@@ -140,6 +140,7 @@
       <h2>Prochain combat</h2>
       <div class="next-hero" id="next-hero"></div>
       <div class="scale" id="next-scale" role="img"></div>
+      <ul class="scen" id="next-scen" aria-label="Selon sa progression depuis"></ul>
       <p class="card-text" id="next-text"></p>
       <div class="board mini" id="next-board"></div>
     </section>
@@ -172,12 +173,12 @@
   </aside>
 </main>
 <button id="bob-open" class="bob-fab" type="button" aria-controls="bob" aria-expanded="false">
-  <svg aria-hidden="true"><use href="#i-blessing"/></svg><span>Demander à Bob</span>
+  <span class="bob-face" aria-hidden="true"><svg><use href="#i-blessing"/></svg></span><span>Demander à Bob</span>
 </button>
 
 <aside id="bob" class="bob" hidden aria-label="Discussion avec Bob">
   <header>
-    <svg class="bob-mark" aria-hidden="true"><use href="#i-blessing"/></svg>
+    <span class="bob-face big" aria-hidden="true"><svg><use href="#i-blessing"/></svg></span>
     <div><h2>Bob</h2><p class="hint" id="bob-sub">Ton tavernier, une IA qui tourne sur ton PC.</p></div>
     <button id="bob-close" class="ghost icon" type="button" aria-label="Fermer"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
   </header>

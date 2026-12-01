@@ -6,6 +6,8 @@ use serde_json::json;
 use super::{Ctx, Plugin};
 use crate::ai::brain::GameStat;
 use crate::ai::SharedBrain;
+use crate::bg::pool::{Odds, Pool};
+use crate::bg::projection;
 use crate::bg::{BgEvent, CombatSnapshot, MinionView, Outcome};
 use crate::sim::engine::RACES;
 use crate::sim::SimSummary;
@@ -16,16 +18,45 @@ pub struct Ai {
     brain: SharedBrain,
     pending: Option<(Box<CombatSnapshot>, SimSummary, (usize, usize, usize), Vec<(String, String)>)>,
     since_save: u32,
+    pool: Option<std::sync::Arc<Pool>>,
 }
 
 impl Ai {
     pub fn new(brain: SharedBrain) -> Self {
-        Ai { brain, pending: None, since_save: 0 }
+        Ai { brain, pending: None, since_save: 0, pool: None }
     }
 
     fn publish(&self, ctx: &mut Ctx) {
         let summary = self.brain.lock().unwrap_or_else(|e| e.into_inner()).summary();
         ctx.advise(NAME, "ia", "Le Tavernier".into(), String::new(), "info", summary);
+    }
+
+    /// Les boards adverses du combat : vérifie la projection faite avant, puis les apprend.
+    fn scout(&mut self, snap: &CombatSnapshot, ctx: &Ctx) {
+        if self.pool.as_ref().is_none_or(|p| p.is_empty()) {
+            self.pool = Some(std::sync::Arc::new(Pool::from_effects(ctx.fx)));
+        }
+        let Some(pool) = self.pool.clone() else { return };
+        let mut brain = self.brain.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some(prev), Some(opp)) = (snap.opp_prev.as_ref(), snap.opponent.as_ref()) {
+            if !snap.opp_board.is_empty() && !prev.board.is_empty() && snap.turn > prev.turn {
+                let now = projection::Now { turn: snap.turn, tier: opp.tier, triples: opp.triples, streak: opp.streak };
+                let odds = Odds::new(&pool, ctx.tracker.lobby_races(), &Default::default());
+                let sc = projection::project(prev, &now, &odds, &pool, ctx.fx, snap.turn as u64);
+                if sc.len() == 3 {
+                    let real: i32 = snap.opp_board.iter().map(|m| m.atk + m.hp).sum();
+                    let age = (snap.turn - prev.turn).clamp(0, 3) as i32;
+                    let old: i32 = prev.board.iter().map(|m| m.atk + m.hp + 2 * age).sum();
+                    brain.observe_projection(snap.turn, &opp.name, real, [sc[0].stats(), sc[1].stats(), sc[2].stats()], old);
+                }
+            }
+        }
+        brain.observe_board(snap.turn, &snap.opp_board);
+        if let Some(d) = &snap.duo {
+            for f in d.theirs.iter().skip(1) {
+                brain.observe_board(snap.turn, &f.board);
+            }
+        }
     }
 
     fn save(&mut self) {
@@ -102,7 +133,11 @@ impl Plugin for Ai {
             }
             BgEvent::HeroChosen(_) => ctx.clear(NAME, "heroes"),
             // Le simulateur est passé juste avant : on lit sa prédiction.
-            BgEvent::CombatStart(snap) if ctx.live => {
+            BgEvent::CombatStart(snap) => {
+                self.scout(snap, ctx);
+                if !ctx.live {
+                    return;
+                }
                 let Some(pred) = ctx.get("combat_sim", "combat").and_then(|a| serde_json::from_value::<SimSummary>(a.data["sim"].clone()).ok()) else {
                     return;
                 };

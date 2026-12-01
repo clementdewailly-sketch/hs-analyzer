@@ -148,7 +148,7 @@ main {
 }
 .hero .who { min-width: 0; line-height: 1.2; }
 .hero .who b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hero .who small { color: var(--ash); font-size: 12px; }
+.hero .who small { display: block; color: var(--ash); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hero .who small.tag { color: var(--brass); }
 .health { position: relative; width: 30px; height: 34px; display: grid; place-items: center; color: var(--hp); }
 .health svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -356,7 +356,7 @@ main {
   position: fixed; right: 22px; bottom: 22px; z-index: 20; padding: 10px 18px 10px 12px; border-radius: 999px;
   box-shadow: 0 8px 24px rgba(0,0,0,.45), 0 0 0 3px rgba(220,177,90,.25); font: 650 15px var(--display);
 }
-.bob-fab svg { width: 30px; height: 30px; color: #2a1a08; }
+
 body.bob-on .bob-fab { display: none; }
 .bob {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 30; width: min(420px, 100vw);
@@ -366,7 +366,15 @@ body.bob-on .bob-fab { display: none; }
 .bob header { display: flex; align-items: center; gap: 12px; padding: 16px 18px 12px; border-bottom: 1px solid var(--seam); }
 .bob header h2 { font-size: 22px; color: var(--parchment); }
 .bob header .hint { margin: 0; }
-.bob-mark { width: 44px; height: 44px; color: var(--brass); flex: none; filter: drop-shadow(0 0 10px rgba(220,177,90,.35)); }
+.bob-face {
+  display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%;
+  background: center 22% / 190% no-repeat; color: #2a1a08;
+}
+.bob-face svg { width: 30px; height: 30px; }
+.bob-face.has-art { box-shadow: 0 0 0 2px var(--brass), 0 0 14px rgba(220,177,90,.35); }
+.bob-face.has-art svg { display: none; }
+.bob-face.big { width: 52px; height: 52px; color: var(--brass); }
+.bob-face.big svg { width: 44px; height: 44px; filter: drop-shadow(0 0 10px rgba(220,177,90,.35)); }
 .bob .icon { margin-left: auto; padding: 6px; }
 .bob-setup { margin: 14px 18px 0; padding: 12px 14px; border-radius: var(--r); background: rgba(0,0,0,.25); box-shadow: inset 0 0 0 1px var(--seam); font-size: 14px; }
 .bob-setup p { margin: 0 0 8px; }
@@ -398,3 +406,19 @@ body.bob-on .bob-fab { display: none; }
 .duo-order span { color: var(--parchment); }
 .duo-order small { color: var(--ash); }
 .duo-order i { font-style: normal; color: var(--brass); }
+
+/* Séries du lobby, sur le portrait */
+.hero .streak {
+  position: absolute; left: -4px; top: -4px; min-width: 20px; padding: 0 4px; border-radius: 9px;
+  font: 700 11px/17px var(--text); text-align: center; color: #1b120c;
+}
+.hero .streak.up { background: var(--win); }
+.hero .streak.down { background: var(--loss); color: var(--parchment); }
+
+/* Prochain adversaire : selon sa progression */
+.scen { list-style: none; margin: 10px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.scen li { padding: 7px 8px; border-radius: var(--r); background: var(--wood-hi); border: 1px solid var(--seam); }
+.scen li.mid { border-color: var(--brass-dim); }
+.scen small { display: block; color: var(--ash); font-size: 11px; line-height: 1.25; }
+.scen b { display: block; font: 650 20px var(--display); color: var(--parchment); }
+.scen span { display: block; color: var(--ash); font-size: 11px; }
