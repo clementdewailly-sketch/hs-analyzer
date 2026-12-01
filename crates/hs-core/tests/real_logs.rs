@@ -13,7 +13,7 @@ fn logs(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             logs(&p, out);
-        } else if p.extension().map_or(false, |x| x == "log") && p.to_string_lossy().contains("ower") {
+        } else if p.extension().is_some_and(|x| x == "log") && p.to_string_lossy().contains("ower") {
             out.push(p);
         }
     }

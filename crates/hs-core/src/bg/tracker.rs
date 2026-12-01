@@ -175,6 +175,7 @@ impl BgTracker {
         PowerView {
             card_id: e.card_id.clone(),
             name: db.name(&e.card_id),
+            art: db.art(&e.card_id),
             sdn: [
                 e.int("TAG_SCRIPT_DATA_NUM_1") as i32,
                 e.int("TAG_SCRIPT_DATA_NUM_2") as i32,
@@ -190,13 +191,20 @@ impl BgTracker {
         let mut trinkets: Vec<&Entity> = Vec::new();
         for e in g.entities.values().filter(|e| e.controller() == controller && e.zone() == "PLAY") {
             match e.cardtype() {
-                "HERO_POWER" if hp.map_or(true, |h| e.id > h.id) => hp = Some(e),
+                "HERO_POWER" if hp.is_none_or(|h| e.id > h.id) => hp = Some(e),
                 "BATTLEGROUND_TRINKET" => trinkets.push(e),
                 _ => {}
             }
         }
         trinkets.sort_by_key(|e| e.id);
         (hp.map(|e| Self::power_view(db, e)), trinkets.into_iter().map(|e| Self::power_view(db, e)).collect())
+    }
+
+    /// Force la republication de la taverne et du board (passage en direct après un rattrapage).
+    pub fn touch(&mut self) {
+        self.tavern_dirty = true;
+        self.board_dirty = true;
+        self.state_dirty = true;
     }
 
     /// Dernier board vu de chaque adversaire (par PLAYER_ID).
@@ -299,7 +307,7 @@ impl BgTracker {
                 let board = self.board_views(g, g.local_pid.unwrap_or(0));
                 let hand = self.hand_views(g, g.local_pid.unwrap_or(0)).into_iter().map(|m| m.card_id).collect();
                 let lp = g.local_player();
-                let r = self.record.as_mut().unwrap();
+                let Some(r) = self.record.as_mut() else { unreachable!() };
                 r.tier_end = lp.map_or(0, |p| p.int("PLAYER_TECH_LEVEL"));
                 r.gold_left = lp.map_or(0, |p| p.int("RESOURCES") - p.int("RESOURCES_USED") + p.int("TEMP_RESOURCES"));
                 r.board = board;
@@ -557,7 +565,12 @@ impl Listener for BgTracker {
                 }
                 match tag {
                     "NEXT_OPPONENT_PLAYER_ID" => self.events.push(BgEvent::NextOpponent),
-                    "PLAYSTATE" if matches!(new, Val::Str(s) if s == "WON" || s == "LOST" || s == "CONCEDED") => {
+                    "PLAYSTATE" if self.phase != "over" && matches!(new, Val::Str(s) if s == "WON" || s == "LOST" || s == "CONCEDED") => {
+                        // Le dernier combat n'a pas de tour suivant pour le clore : on le clôt ici
+                        // (le serveur a déjà appliqué les dégâts).
+                        if self.combat.is_some() {
+                            self.finish_combat(g);
+                        }
                         self.place = self.my_hero(g).map(|h| h.int("PLAYER_LEADERBOARD_PLACE"));
                         self.phase = "over";
                         self.events.push(BgEvent::GameEnd { place: self.place });
@@ -568,7 +581,7 @@ impl Listener for BgTracker {
             } else if tag == "HERO_ENTITY" {
                 // Le joueur fictif passe sur la copie du héros adverse : le combat s'installe
                 if let (Some(c), Val::Int(hid)) = (self.combat.as_mut(), new) {
-                    let is_bob = g.get(*hid as u32).map_or(true, |h| h.card_id.starts_with("TB_BaconShopBob"));
+                    let is_bob = g.get(*hid as u32).is_none_or(|h| h.card_id.starts_with("TB_BaconShopBob"));
                     if !is_bob && !c.snapshot_taken {
                         c.hero_ready = true;
                     }
@@ -600,7 +613,7 @@ impl Listener for BgTracker {
         if bt == "PLAY" && self.phase == "shop" {
             self.record_action(g, e, target);
         }
-        if self.combat.as_ref().map_or(false, |c| c.hero_ready && !c.snapshot_taken) {
+        if self.combat.as_ref().is_some_and(|c| c.hero_ready && !c.snapshot_taken) {
             self.snapshot_combat(g);
         }
     }

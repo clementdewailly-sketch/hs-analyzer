@@ -503,8 +503,8 @@ fn offer_evals(inp: &RecruitInput, plans: &[Plan], best_i: usize, baseline_i: us
                 name: v.name.clone(),
                 delta: if best_with.is_finite() && best_without.is_finite() { best_with - best_without } else { 0.0 },
                 win_delta: alone.map_or(0.0, |p| p.eval.win - base.win),
-                triple: alone.map_or(false, |p| p.triples > 0),
-                pair: alone.map_or(false, |p| p.new_pairs > 0),
+                triple: alone.is_some_and(|p| p.triples > 0),
+                pair: alone.is_some_and(|p| p.new_pairs > 0),
                 in_best: plans[best_i].buys & bit != 0,
             }
         })
@@ -527,7 +527,7 @@ pub fn roll_odds(inp: &RecruitInput, pool: &Pool, gold_left: i64) -> Vec<RollOdd
     let mut out: Vec<RollOdds> = count
         .into_iter()
         .filter(|(_, (n, _))| *n == 2)
-        .filter(|(id, _)| pool.get(id).map_or(false, |c| c.tier <= inp.tier))
+        .filter(|(id, _)| pool.get(id).is_some_and(|c| c.tier <= inp.tier))
         .map(|(id, (_, name))| {
             let p = odds.p_refresh(odds.copies(&id), inp.tier);
             RollOdds { card_id: id, name, p_refresh: p, p_turn: within(p, rolls) }

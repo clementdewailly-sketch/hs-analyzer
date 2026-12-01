@@ -15,7 +15,7 @@ fn main() {
     let t0 = std::time::Instant::now();
     for i in 0..n {
         let mut rng = SmallRng::seed_from_u64(i as u64);
-        let mut mk = |rng: &mut SmallRng| -> Side {
+        let mk = |rng: &mut SmallRng| -> Side {
             let k = rng.gen_range(0..=7);
             let board = (0..k).map(|_| {
                 let id = if rng.gen_bool(0.9) { *pool.choose(rng).unwrap() } else { *all.choose(rng).unwrap() };

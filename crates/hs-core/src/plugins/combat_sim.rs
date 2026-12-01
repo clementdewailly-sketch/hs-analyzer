@@ -31,6 +31,11 @@ fn pct(x: f64) -> String {
     format!("{} %", (x * 100.0).round())
 }
 
+/// Nombre à une décimale, à la française.
+fn dec(x: f64) -> String {
+    format!("{x:.1}").replace('.', ",")
+}
+
 struct SideInfo<'a> {
     board: &'a [MinionView],
     hero: Option<&'a HeroView>,
@@ -100,10 +105,10 @@ fn level(r: &SimSummary) -> &'static str {
 fn describe(r: &SimSummary, unmodeled: &[String]) -> String {
     let mut parts = Vec::new();
     if r.win > 0.0 {
-        parts.push(format!("Victoire : ~{:.1} dégâts infligés en moyenne.", r.avg_damage_dealt));
+        parts.push(format!("Victoire : environ {} dégâts infligés en moyenne.", dec(r.avg_damage_dealt)));
     }
     if r.loss > 0.0 {
-        parts.push(format!("Défaite : ~{:.1} dégâts subis en moyenne.", r.avg_damage_taken));
+        parts.push(format!("Défaite : environ {} dégâts subis en moyenne.", dec(r.avg_damage_taken)));
     }
     if r.lethal_for_me > 0.0 {
         parts.push(format!("Risque de mort : {}.", pct(r.lethal_for_me)));

@@ -714,7 +714,7 @@ pub fn start_of_combat(c: &mut Combat, first: usize) {
                 }
                 HeroicBroodmother => {
                     for _ in 0..m.g() {
-                        if c.get(side, uid).map_or(false, |x| x.alive()) && !c.boards[1 - side].is_empty() {
+                        if c.get(side, uid).is_some_and(|x| x.alive()) && !c.boards[1 - side].is_empty() {
                             c.attack(side, uid, None);
                         }
                     }
@@ -897,7 +897,7 @@ pub fn after_attack(c: &mut Combat, side: usize, a: u32, killed: bool, excess: i
             _ => {}
         }
     }
-    let was_rally = att.as_ref().map_or(false, |m| m.rally);
+    let was_rally = att.as_ref().is_some_and(|m| m.rally);
     for (uid, fx) in snapshot(c, side) {
         let Some(f) = c.get(side, uid).cloned() else { continue };
         match fx {
@@ -1165,7 +1165,7 @@ pub fn on_summon(c: &mut Combat, side: usize, s: u32) {
 }
 
 pub fn on_damage_dealt(c: &mut Combat, side: usize, src: u32, _amount: i32) {
-    let is_demon = c.get(side, src).map_or(false, |x| x.is_race("DEMON"));
+    let is_demon = c.get(side, src).is_some_and(|x| x.is_race("DEMON"));
     if !is_demon {
         return;
     }
@@ -1266,7 +1266,7 @@ pub fn hero_start_of_combat(c: &mut Combat, first: usize) {
                 };
                 for u in ends {
                     c.buff(side, u, 2, 1);
-                    if c.get(side, u).map_or(false, |m| m.alive()) && !c.boards[1 - side].is_empty() {
+                    if c.get(side, u).is_some_and(|m| m.alive()) && !c.boards[1 - side].is_empty() {
                         c.attack(side, u, None);
                     }
                 }

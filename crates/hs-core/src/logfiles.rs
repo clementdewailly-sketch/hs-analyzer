@@ -77,7 +77,7 @@ pub fn find_power_log(dirs: &[PathBuf]) -> Option<PathBuf> {
         }
         for p in cands {
             if let Ok(m) = std::fs::metadata(&p).and_then(|m| m.modified()) {
-                if best.as_ref().map_or(true, |(t, _)| m > *t) {
+                if best.as_ref().is_none_or(|(t, _)| m > *t) {
                     best = Some((m, p));
                 }
             }
@@ -96,13 +96,14 @@ pub struct Tail {
     pub path: PathBuf,
     file: File,
     pos: u64,
-    partial: String,
+    /// Fin de ligne incomplète, en octets : un caractère accentué peut être coupé entre deux lectures
+    partial: Vec<u8>,
 }
 
 impl Tail {
     pub fn open(path: PathBuf) -> std::io::Result<Self> {
         let file = File::open(&path)?;
-        Ok(Tail { path, file, pos: 0, partial: String::new() })
+        Ok(Tail { path, file, pos: 0, partial: Vec::new() })
     }
 
     /// Hearthstone coupe ses journaux à 10 Mo : le fichier est alors vidé (ou recréé) et la
@@ -133,13 +134,13 @@ impl Tail {
             return Ok(Vec::new());
         }
         self.file.seek(SeekFrom::Start(self.pos))?;
-        let mut buf = Vec::with_capacity((len - self.pos) as usize);
-        (&mut self.file).take(len - self.pos).read_to_end(&mut buf)?;
-        self.pos += buf.len() as u64;
-        self.partial.push_str(&String::from_utf8_lossy(&buf));
-        let mut lines: Vec<String> = self.partial.split('\n').map(|s| s.trim_end_matches('\r').to_string()).collect();
-        self.partial = lines.pop().unwrap_or_default();
-        Ok(lines)
+        let start = self.partial.len();
+        (&mut self.file).take(len - self.pos).read_to_end(&mut self.partial)?;
+        self.pos += (self.partial.len() - start) as u64;
+        let Some(end) = self.partial.iter().rposition(|b| *b == b'\n') else { return Ok(Vec::new()) };
+        let rest = self.partial.split_off(end + 1);
+        let done = std::mem::replace(&mut self.partial, rest);
+        Ok(String::from_utf8_lossy(&done).lines().map(str::to_string).collect())
     }
 }
 

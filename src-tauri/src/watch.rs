@@ -76,7 +76,7 @@ fn run(app: AppHandle, engine: Arc<Mutex<Engine>>, settings: Arc<RwLock<Settings
             last_look = Instant::now();
             let dirs: Vec<PathBuf> = settings.read().unwrap_or_else(|e| e.into_inner()).install_dirs();
             match find_power_log(&dirs) {
-                Some(path) if tail.as_ref().map_or(true, |t| t.path != path) => {
+                Some(path) if tail.as_ref().is_none_or(|t| t.path != path) => {
                     tail = open_and_catch_up(&engine, path);
                 }
                 None if tail.is_none() => {
@@ -146,6 +146,7 @@ fn open_and_catch_up(engine: &Mutex<Engine>, path: PathBuf) -> Option<Tail> {
     e.reset();
     e.feed(&lines, false);
     e.idle(false);
+    e.go_live();
     e.set_status(format!("En direct : {}", path.display()));
     log::info!("{} lignes rattrapées en {} ms ({})", lines.len(), started.elapsed().as_millis(), path.display());
     Some(t)

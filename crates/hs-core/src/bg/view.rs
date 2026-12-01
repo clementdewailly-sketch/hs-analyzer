@@ -73,6 +73,8 @@ pub struct PowerView {
     pub card_id: String,
     pub name: String,
     pub sdn: [i32; 4],
+    /// Illustration (vide dans les tests)
+    pub art: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

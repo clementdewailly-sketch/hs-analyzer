@@ -52,7 +52,7 @@ fn engine_keeps_the_game_across_a_cut() {
         let mut eng = Engine::new(Arc::new(RwLock::new(CardDb::default())));
         for (i, chunk) in lines.chunks(5000).enumerate() {
             // une ligne coupée en deux au moment de la rotation est perdue : on la simule
-            let skip = cut.map_or(false, |c| i == c);
+            let skip = cut == Some(i);
             eng.feed(&chunk[usize::from(skip)..], false);
             eng.idle(false);
         }
@@ -60,4 +60,23 @@ fn engine_keeps_the_game_across_a_cut() {
         (st.history.len(), st.place)
     };
     assert_eq!(run(None), run(Some(20)));
+}
+
+#[test]
+fn accent_split_between_reads_survives() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("hs_utf8_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Power.log");
+    let bytes = "joueur=Dévoreur\n".as_bytes();
+    let cut = bytes.iter().position(|b| *b >= 0x80).unwrap() + 1; // au milieu du « é »
+    let mut f = std::fs::File::create(&path).unwrap();
+    f.write_all(&bytes[..cut]).unwrap();
+    f.flush().unwrap();
+    let mut t = hs_core::logfiles::Tail::open(path.clone()).unwrap();
+    assert!(t.read_lines().unwrap().is_empty());
+    f.write_all(&bytes[cut..]).unwrap();
+    f.flush().unwrap();
+    assert_eq!(t.read_lines().unwrap(), vec!["joueur=Dévoreur".to_string()]);
+    let _ = std::fs::remove_dir_all(dir);
 }

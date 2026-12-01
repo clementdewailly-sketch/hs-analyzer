@@ -111,7 +111,7 @@ impl Engine {
         for l in lines {
             self.parser.feed(l.as_ref(), &mut self.router);
             // On distribue au fil de l'eau pour que les instantanés de combat soient exacts.
-            if self.router.bg.as_ref().map_or(false, |t| !t.events.is_empty()) {
+            if self.router.bg.as_ref().is_some_and(|t| !t.events.is_empty()) {
                 self.dispatch(live);
             }
         }
@@ -125,6 +125,15 @@ impl Engine {
             t.tick_with(g);
         }
         self.dispatch(live);
+    }
+
+    /// Fin du rattrapage : l'état courant est republié en direct (conseils de la taverne,
+    /// aperçu du prochain combat) sans attendre la prochaine action du joueur.
+    pub fn go_live(&mut self) {
+        if let Some(t) = self.router.bg.as_mut() {
+            t.touch();
+        }
+        self.idle(true);
     }
 
     fn dispatch(&mut self, live: bool) {

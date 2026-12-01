@@ -6,209 +6,315 @@ const invoke = (cmd, args) => (TAURI ? TAURI.core.invoke(cmd, args) : Promise.re
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const pct = (x) => Math.round(x * 100);
+const pct = (x) => Math.round((x || 0) * 100);
+const icon = (id, cls = "") => `<svg class="${cls}" aria-hidden="true"><use href="#${id}"/></svg>`;
+const fr = (x, d = 1) => x.toFixed(d).replace(".", ",");
+const num = (n) => n.toLocaleString("fr-FR");
 
-// Le serveur résout le combat instantanément alors que l'animation dure ~30 s en jeu :
-// on garde le combat affiché un moment avant de passer à la prévision suivante.
-const COMBAT_DISPLAY_MS = 35000;
-const PHASE = { shop: "Recrutement", combat: "Combat", over: "Partie terminée", idle: "" };
-const KW = [["divine_shield", "Bouclier"], ["poisonous", "Toxique"], ["venomous", "Venimeux"], ["reborn", "Réinc."], ["stealth", "Camouflé"]];
-const RES = { win: "V", tie: "É", loss: "D" };
-const RES_LABEL = { win: "victoire", tie: "égalité", loss: "défaite" };
-
-function renderSim(prefix, a, emptyText) {
-  const sim = a && a.data && a.data.sim;
-  $(prefix).classList.toggle("empty", !sim);
-  $(prefix + "-title").textContent = a ? a.title : emptyText;
-  $(prefix + "-sub").innerHTML = !sim ? "" : a.data.estimate
-    ? `<span class="estimate">Estimation</span> contre son dernier board connu, ${sim.runs.toLocaleString("fr-FR")} combats simulés.`
-    : `${sim.runs.toLocaleString("fr-FR")} combats simulés en ${(sim.micros / 1000).toFixed(1)} ms.`;
-  $(prefix + "-scale").hidden = !sim;
-  if (sim) {
-    $(prefix + "-scale").setAttribute("aria-label", `Victoire ${pct(sim.win)} %, égalité ${pct(sim.tie)} %, défaite ${pct(sim.loss)} %`);
-    for (const [c, x] of [["w", sim.win], ["t", sim.tie], ["l", sim.loss]]) {
-      const el = $(prefix + "-scale").querySelector("." + c);
-      el.style.flex = `${x} 1 0`;
-      el.querySelector("span").textContent = x >= 0.08 ? `${pct(x)} %` : "";
-    }
+/** Ne réécrit un élément que si son contenu change (pas de clignotement, images gardées). */
+function setHTML(el, html) {
+  if (el._html !== html) {
+    el._html = html;
+    el.innerHTML = html;
   }
-  $(prefix + "-text").textContent = a ? a.text : "";
-  $(prefix + "-text").className = "verdict-text" + (a && a.level === "danger" ? " danger" : "");
 }
+function show(el, on) {
+  el.hidden = !on;
+}
+
+const PHASE = { shop: "Recrutement", combat: "Combat", over: "Partie terminée" };
+const RES_LABEL = { win: "Victoire", tie: "Égalité", loss: "Défaite" };
+const RES_SHORT = { win: "V", tie: "É", loss: "D" };
+const RACE = {
+  BEAST: "Bêtes", DEMON: "Démons", DRAGON: "Dragons", ELEMENTAL: "Élémentaires", MECHANICAL: "Méca", MURLOC: "Murlocs",
+  NAGA: "Nagas", PIRATE: "Pirates", QUILBOAR: "Huran", UNDEAD: "Morts-vivants", ABERRATION: "Aberrations",
+};
+const ordinal = (n) => (n === 1 ? "1re" : `${n}e`);
+
+// --- Composants ------------------------------------------------------------------
+
+function minion(m, { badge = "", cls = "" } = {}) {
+  const kinds = [m.golden && "golden", m.taunt && "taunt", m.divine_shield && "shield", m.reborn && "reborn", m.stealth && "stealth"];
+  const marks = [];
+  if ((m.special || []).includes("DEATHRATTLE")) marks.push(icon("i-skull", "dr"));
+  if (m.poisonous || m.venomous) marks.push(icon("i-drop", "venom"));
+  if (m.windfury > 1) marks.push(icon("i-wind", "wind"));
+  const kw = [m.taunt && "Provocation", m.divine_shield && "Bouclier divin", m.reborn && "Réincarnation", m.poisonous && "Toxicité",
+    m.venomous && "Venimeux", m.windfury === 2 && "Furie des vents", m.windfury === 4 && "Méga-furie des vents", m.stealth && "Camouflage",
+    (m.special || []).includes("DEATHRATTLE") && "Râle d'agonie"].filter(Boolean);
+  const title = `${m.name}${m.golden ? " (doré)" : ""}, ${m.atk}/${m.hp}, niveau ${m.tier}${kw.length ? `. ${kw.join(", ")}` : ""}`;
+  const tier = Math.max(1, Math.min(7, m.tier || 1));
+  return `<div class="slot ${cls}" title="${esc(title)}">
+    <div class="token ${kinds.filter(Boolean).join(" ")}">
+      <div class="face" style="background-image:url('${esc(m.art)}')"></div>
+      <div class="tiers">${icon("i-star").repeat(tier)}</div>
+      <span class="gem atk">${icon("i-gem")}<b${m.atk >= 100 ? ' class="wide"' : ""}>${m.atk}</b></span>
+      <span class="gem hp">${icon("i-drop")}<b${m.hp >= 100 ? ' class="wide"' : ""}>${m.hp}</b></span>
+      <div class="marks">${marks.join("")}</div>
+    </div>
+    <div class="name">${esc(m.name)}</div>${badge}</div>`;
+}
+const board = (list, empty, opts) => (list && list.length ? list.map((m) => minion(m, opts && opts(m))).join("") : `<span class="empty">${empty}</span>`);
+
+function scale(el, sim) {
+  if (!sim) {
+    setHTML(el, "");
+    return;
+  }
+  el.setAttribute("aria-label", `Victoire ${pct(sim.win)} %, égalité ${pct(sim.tie)} %, défaite ${pct(sim.loss)} %`);
+  setHTML(el, [["w", sim.win], ["t", sim.tie], ["l", sim.loss]]
+    .map(([c, x]) => `<div class="${c}" style="flex:${x} 1 0"><span>${x >= 0.13 ? `${pct(x)} %` : ""}</span></div>`).join(""));
+}
+
+const pill = (inner, cls = "", title = "") => `<span class="pill ${cls}"${title ? ` title="${esc(title)}"` : ""}>${inner}</span>`;
+const power = (p) => p && pill(`<i style="background-image:url('${esc(p.art)}')"></i>${esc(p.name)}`, "power", p.name);
+
+// --- Rendu -------------------------------------------------------------------------
 
 let last = null;
 
-function minion(m, extra = "") {
-  const cls = ["minion", m.golden && "golden", m.taunt && "taunt", m.divine_shield && "shield"].filter(Boolean).join(" ");
-  const tags = KW.filter(([k]) => m[k]).map(([, l]) => `<span>${l}</span>`);
-  if (m.windfury > 1) tags.push(`<span>${m.windfury === 4 ? "Méga-furie" : "Furie"}</span>`);
-  if ((m.special || []).includes("DEATHRATTLE")) tags.push(`<span class="warn">Râle</span>`);
-  return `<div class="slot" title="${esc(m.name)}">
-    <div class="${cls}" style="background-image:url('${esc(m.art)}')">
-      <span class="tier">${m.tier}</span>
-      <div class="tags">${tags.join("")}</div>
-      <span class="stat atk">${m.atk}</span><span class="stat hp">${m.hp}</span>
-    </div>
-    <div class="minion-name">${esc(m.name)}</div>${extra}</div>`;
-}
-const board = (list, empty) => (list && list.length ? list.map(minion).join("") : `<span class="empty">${empty}</span>`);
-
 function render(p) {
   last = p;
-  $("status").textContent = p.status || "";
-  $("status").title = p.status || "";
+  const status = p.status || "";
+  const live = status.startsWith("En direct");
+  $("live").classList.toggle("on", live);
+  $("status").textContent = live ? "En direct" : status;
+  $("live").title = status;
+
   const s = p.state;
-  const playing = !!s;
-  $("idle").hidden = playing;
-  $("leaderboard").hidden = !playing;
-  $("game").hidden = !playing;
-  if (!playing) {
-    $("facts").innerHTML = "";
-    if (p.mode === "unsupported") {
-      $("idle-title").textContent = "Mode pas encore pris en charge";
-      $("idle-text").textContent = "Pour l'instant, l'analyseur ne suit que Battlegrounds. Les autres modes arriveront dans de prochaines mises à jour.";
-    } else {
-      $("idle-title").textContent = "Aucune partie en cours";
-      $("idle-text").textContent = "Lance une partie de Battlegrounds : l'analyse démarre dès le choix du héros.";
-    }
+  show($("idle"), !s);
+  for (const id of ["lobby", "stage", "side"]) show($(id), !!s);
+  if (!s) {
+    setHTML($("facts"), "");
+    const other = p.mode === "unsupported";
+    $("idle-title").textContent = other ? "Ce mode n'est pas encore suivi" : "La taverne est calme";
+    $("idle-text").textContent = other
+      ? "Pour l'instant, l'analyseur ne suit que Battlegrounds. Les autres modes arriveront dans de prochaines mises à jour."
+      : "Lance une partie de Battlegrounds : l'analyse démarre dès le choix du héros.";
     return;
   }
 
-  const turnLabel = s.phase === "over" ? `Place finale <b>${s.place ?? "?"}</b>` : `Tour <b>${s.turn}</b>`;
-  $("facts").innerHTML = `<span>${PHASE[s.phase] || ""}</span><span>${turnLabel}</span>
-    <span>Taverne <b>${s.tier || "–"}</b></span><span><b>${s.gold}</b> or</span>`;
-
-  const nextId = s.next_opponent && s.next_opponent.player_id;
-  const myId = s.me && s.me.player_id;
-  $("heroes").innerHTML = (s.leaderboard || []).map((h) => {
-    const tag = h.player_id === myId ? " · toi" : h.player_id === nextId ? " · prochain" : "";
-    return `<li class="hero ${h.player_id === nextId ? "next" : ""} ${h.player_id === myId ? "me" : ""} ${h.dead ? "dead" : ""}">
-      <span class="place">${h.place || ""}</span>
-      <img src="${esc(h.art)}" alt="">
-      <span class="name">${esc(h.name)}<small>Taverne ${h.tier}${tag}</small></span>
-      <span class="hp">${h.hp}</span></li>`;
-  }).join("");
-
   const adv = p.advice || [];
-  const find = (k) => adv.find((a) => a.plugin === "combat_sim" && a.key === k);
-  const fight = find("combat");
-  const preview = find("preview");
-  const fresh = fight && Date.now() - fight.ts < COMBAT_DISPLAY_MS;
+  const find = (plugin, key) => adv.find((a) => a.plugin === plugin && a.key === key);
+  const fight = find("combat_sim", "combat");
+  // Le combat du tour en cours : son résultat est déjà dans le journal mais on attend la
+  // fin de l'animation (le tour suivant) pour ne rien gâcher.
+  const fighting = s.phase === "combat" && fight && fight.data.turn === s.turn;
 
-  // Panneau gauche : combat en cours / dernier combat (prédiction puis résultat réel)
-  $("last-label").textContent = fresh ? "Combat en cours" : "Dernier combat";
-  renderSim("last", fight, "Pas encore de combat dans cette partie.");
-  const res = fight && fight.data.result;
-  // Le résultat est connu tout de suite dans le journal : on attend la fin de l'animation pour ne rien gâcher.
-  $("last-result").textContent = !res ? "" : fresh ? "Résultat après l'animation…" :
-    `Résultat : ${RES_LABEL[res]}${fight.data.damage ? ` (${fight.data.damage} dégâts)` : ""}`;
-  $("last-result").className = "result " + (res && !fresh ? res : "");
+  renderFacts(s);
+  renderLobby(s);
+  renderStage(s, adv, fight, fighting);
+  $("side").dataset.phase = s.phase;
+  renderPlan(s, adv);
+  renderFight(s, fight, fighting);
+  renderNext(s, find("combat_sim", "preview"));
+  renderOdds(s, find("tavern", "odds"));
+  renderEnd(s);
+  renderHistory(s, find("combat_sim", "accuracy"), fighting);
 
-  // Panneau droit : prochain combat (estimation contre le dernier board connu)
-  renderSim("next", preview, s.next_opponent ? `Prochain adversaire : ${s.next_opponent.name}.` : "Prochain adversaire pas encore connu.");
-
-  // Boards : ceux du combat affiché, sinon board actuel + dernier board connu de l'adversaire
-  let opp = null;
-  let mine = s.board;
-  let oppTitle = "Board adverse";
-  if (fresh && fight.data.opp_board) {
-    opp = fight.data.opp_board;
-    mine = fight.data.my_board;
-    oppTitle = `Board de ${fight.title.replace(/^Combat contre /, "")} (combat du tour ${fight.data.turn})`;
-  } else if (s.next_opponent_board) {
-    opp = s.next_opponent_board.board;
-    const ago = s.turn - s.next_opponent_board.turn;
-    const when = ago <= 0 ? "ce tour" : `il y a ${ago} tour${ago > 1 ? "s" : ""}`;
-    oppTitle = `Dernier board connu de ${s.next_opponent ? s.next_opponent.name : "l'adversaire"} (${when})`;
-  } else if (s.next_opponent) {
-    oppTitle = `${s.next_opponent.name} : board encore inconnu`;
-  }
-  $("opp-title").textContent = oppTitle;
-  $("opp-board").innerHTML = board(opp, "Visible après votre premier affrontement.");
-  $("my-board").innerHTML = board(mine, "Aucun serviteur sur le board.");
-
-  const shown = (s.history || []).slice(0, fresh && res ? -1 : undefined);
-  $("history").innerHTML = shown
-    .map((h) => `<span class="chip ${h.result}" title="Tour ${h.turn}">${RES[h.result]}${h.damage ? " " + h.damage : ""}</span>`)
-    .join("") || `<span class="empty hint">Aucun combat pour l'instant.</span>`;
-
-  renderTavern(s, adv);
-
-  // Conseils des autres plugins (futurs compris)
-  $("notes").innerHTML = adv
-    .filter((a) => !(a.plugin === "combat_sim" && (a.key === "combat" || a.key === "preview")))
-    .filter((a) => a.plugin !== "tavern")
-    .filter((a) => !(fresh && a.key === "accuracy")) // pas de résultat avant la fin de l'animation
-    .map((a) => `<div class="note ${esc(a.level)}"><h3>${esc(a.title)}</h3><p>${esc(a.text)}</p></div>`)
-    .join("");
+  // Conseils des futurs plugins
+  setHTML($("notes"), adv
+    .filter((a) => a.plugin !== "tavern" && a.plugin !== "combat_sim")
+    .map((a) => `<div class="note ${esc(a.level)}"><h3>${esc(a.title)}</h3><p>${esc(a.text)}</p></div>`).join(""));
 }
 
-// --- Taverne : offres classées, plan du tour, probabilités ------------------------
-const RACE = { BEAST: "Bêtes", DEMON: "Démons", DRAGON: "Dragons", ELEMENTAL: "Élémentaires", MECHANICAL: "Méca",
-  MURLOC: "Murlocs", NAGA: "Nagas", PIRATE: "Pirates", QUILBOAR: "Huran", UNDEAD: "Morts-vivants", ABERRATION: "Aberrations" };
-const STEP = { sell: "Vendre", upgrade: "Monter au", buy: "Acheter", play: "Jouer" };
-const signed = (x) => (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(pct(x)) + " %";
+function renderFacts(s) {
+  const turn = s.phase === "over" ? "" : `<span class="fact">Tour <b>${s.turn}</b></span>`;
+  setHTML($("facts"), `<span class="phase">${PHASE[s.phase] || ""}</span>${turn}
+    <span class="fact" title="Niveau de taverne">${icon("i-star", "star")}<b>${s.tier || "–"}</b></span>
+    <span class="fact" title="Pièces d'or">${icon("i-coin", "coin")}<b>${s.gold}</b></span>`);
+}
+
+function renderLobby(s) {
+  const nextId = s.phase !== "over" && s.next_opponent && s.next_opponent.player_id;
+  const myId = s.me && s.me.player_id;
+  setHTML($("heroes"), (s.leaderboard || []).map((h) => {
+    const me = h.player_id === myId;
+    const next = h.player_id === nextId;
+    const sub = me ? `<small class="tag">Toi</small>` : next ? `<small class="tag">Prochain adversaire</small>` : h.dead ? `<small>Éliminé</small>` : `<small>Taverne ${h.tier}</small>`;
+    return `<li class="hero${me ? " me" : ""}${next ? " next" : ""}${h.dead ? " dead" : ""}">
+      <span class="rank">${h.place || ""}</span>
+      <span class="portrait" style="background-image:url('${esc(h.art)}')"><span class="lvl" title="Taverne ${h.tier}">${h.tier}</span></span>
+      <span class="who"><b>${esc(h.name)}</b>${sub}</span>
+      <span class="health" title="${h.hp} PV${h.armor ? ` dont ${h.armor} d'armure` : ""}">${icon("i-drop")}<b>${h.hp}</b></span></li>`;
+  }).join(""));
+}
+
+function renderStage(s, adv, fight, fighting) {
+  const shop = s.phase === "shop" && s.tavern;
+  const showFight = fight && (fighting || s.phase === "over");
+  let topTitle, top, topPills = "", mine = s.board, mineTitle = "Ton board";
+
+  if (shop) {
+    const tav = s.tavern;
+    const planAdv = adv.find((a) => a.plugin === "tavern" && a.key === "plan");
+    const rec = planAdv && planAdv.data.rec.turn === s.turn ? planAdv.data.rec : null;
+    topTitle = "Taverne de Bob";
+    topPills = [
+      tav.upgrade_cost > 0 ? pill(`${icon("i-up", "star")}Niveau ${s.tier + 1} <b>${tav.upgrade_cost}</b>${icon("i-coin", "coin")}`, "", "Coût du niveau suivant")
+        : pill(`${icon("i-star", "star")}Niveau maximum`),
+      pill(`${icon("i-reroll")}Relance <b>${tav.reroll_cost}</b>${icon("i-coin", "coin")}`),
+      tav.frozen ? pill(`${icon("i-snow")}Gelée`, "frost") : "",
+    ].join("");
+    // L'ordre est celui du jeu : on annote sans trier.
+    top = tav.offers.length
+      ? tav.offers.map((m, i) => {
+          const o = rec && rec.offers.find((x) => x.index === i && x.card_id === m.card_id);
+          return minion(m, { badge: offerBadge(o), cls: [tav.frozen && "frozen", o && o.in_best && "picked"].filter(Boolean).join(" ") });
+        }).join("")
+      : `<span class="empty">La taverne est vide.</span>`;
+    if (tav.spells && tav.spells.length) topPills += tav.spells.map((n) => pill(esc(n), "", "Sort de taverne")).join("");
+  } else if (showFight) {
+    const name = fight.title.replace(/^Combat contre /, "");
+    topTitle = `Board de ${name}`;
+    top = board(fight.data.opp_board, "Aucun serviteur.");
+    mine = fight.data.my_board;
+    mineTitle = s.phase === "over" ? `Ton board au dernier combat` : "Ton board";
+  } else {
+    const kb = s.next_opponent_board;
+    topTitle = s.next_opponent ? `Board de ${s.next_opponent.name}` : "Board adverse";
+    top = board(kb && kb.board, "Visible au premier affrontement.");
+  }
+
+  $("top-title").textContent = topTitle;
+  setHTML($("top-pills"), topPills);
+  setHTML($("top-board"), top);
+  $("seam").classList.toggle("versus", !!showFight && !shop);
+  $("mine-title").textContent = mineTitle;
+  setHTML($("me-pills"), [power(s.hero_power), ...(s.trinkets || []).map(power)].filter(Boolean).join(""));
+  setHTML($("my-board"), board(mine, "Aucun serviteur sur ton board."));
+  const hand = shop ? s.hand || [] : [];
+  show($("row-hand"), hand.length > 0);
+  setHTML($("hand-board"), board(hand, ""));
+}
 
 function offerBadge(o) {
-  if (!o) return "";
+  if (!o) return `<div class="badges"></div>`;
   const parts = [];
   if (o.in_best) parts.push(`<span class="pick">Conseillé</span>`);
-  if (o.triple) parts.push(`<span class="pick">Triple</span>`);
+  if (o.triple) parts.push(`<span class="soft">Triple</span>`);
   else if (o.pair) parts.push(`<span class="soft">Paire</span>`);
-  if (Math.abs(o.win_delta) >= 0.01) parts.push(`<span class="${o.win_delta > 0 ? "up" : "down"}" title="Victoire si tu l'achètes seul">${signed(o.win_delta)}</span>`);
+  if (Math.abs(o.win_delta) >= 0.01) {
+    const v = pct(o.win_delta);
+    parts.push(`<span class="${v > 0 ? "up" : "down"}" title="Victoire au prochain combat si tu l'achètes seul">${v > 0 ? "+" : "−"}${Math.abs(v)} %</span>`);
+  }
   return `<div class="badges">${parts.join("")}</div>`;
 }
 
-function renderTavern(s, adv) {
-  const tav = s.phase === "shop" ? s.tavern : null;
-  $("tavern").hidden = !tav;
-  if (!tav) return;
+const STEP = {
+  sell: ["i-coin", "Vendre"],
+  upgrade: ["i-up", "Monter au"],
+  buy: ["i-coin", "Acheter"],
+  play: ["i-card", "Jouer"],
+};
+
+function renderPlan(s, adv) {
+  const on = s.phase === "shop" && !!s.tavern;
+  show($("card-plan"), on);
+  if (!on) return;
   const plan = adv.find((a) => a.plugin === "tavern" && a.key === "plan");
   const odds = adv.find((a) => a.plugin === "tavern" && a.key === "odds");
   const rec = plan && plan.data.rec.turn === s.turn ? plan.data.rec : null;
   const pending = !rec || (odds && odds.ts > plan.ts);
-
-  const meta = [tav.upgrade_cost > 0 ? `niveau suivant ${tav.upgrade_cost} or` : "niveau maximum", `relance ${tav.reroll_cost} or`];
-  if (tav.frozen) meta.push("gelée");
-  $("tavern-meta").textContent = "· " + meta.join(" · ");
-  // L'ordre de la taverne est celui du jeu : on ne trie pas, on annote.
-  $("offers").innerHTML = tav.offers.length
-    ? tav.offers.map((m, i) => {
-        const o = rec && rec.offers.find((x) => x.index === i && x.card_id === m.card_id);
-        return minion(m, offerBadge(o));
-      }).join("")
-    : `<span class="empty">Taverne vide.</span>`;
-
-  const items = [];
-  const d = odds && odds.data;
-  for (const r of (d && d.pairs) || []) {
-    items.push(`<li><b>Triple ${esc(r.name)}</b> ${pct(r.p_refresh)} % par relance${r.p_turn > 0 ? `, ${pct(r.p_turn)} % avec ton or` : ""}</li>`);
-  }
-  for (const r of (d && d.races) || []) {
-    items.push(`<li><b>${RACE[r.race] || r.race}</b> ${pct(r.p_refresh)} % d'en voir au moins un, ${r.expected.toFixed(1).replace(".", ",")} en moyenne par taverne</li>`);
-  }
-  if (d && d.lobby && d.lobby.length) items.push(`<li class="hint">Types vus : ${d.lobby.map((r) => RACE[r] || r).join(", ")}</li>`);
-  $("odds").innerHTML = items.join("");
-
-  $("plan-title").textContent = pending ? "Plan conseillé · calcul…" : "Plan conseillé";
+  setHTML($("plan-title"), `Plan du tour ${s.turn}${pending ? ` <span class="pending">calcul…</span>` : ""}`);
   if (!rec) {
-    $("plan-steps").innerHTML = "";
+    setHTML($("plan-steps"), "");
+    setHTML($("plan-odds"), "");
     $("plan-sub").textContent = "Le plan arrive dans un instant.";
     return;
   }
   const b = rec.best;
-  $("plan-steps").innerHTML = b.steps.length
-    ? b.steps.map((st) => `<li><b>${STEP[st.kind] || ""}</b> ${esc(st.kind === "upgrade" ? st.name.toLowerCase() : st.name)}</li>`).join("")
-    : `<li><b>Garder</b> ton board tel quel</li>`;
-  const vs = rec.synthetic ? "des boards types du tour (adversaires encore inconnus)" : rec.opponents.join(", ");
-  let sub = `Victoire estimée ${pct(b.win)} %`;
-  if (b.steps.length) sub += ` (${pct(rec.baseline.win)} % sans rien faire)`;
-  if (b.lethal >= 0.01) sub += `, risque de mort ${pct(b.lethal)} %`;
-  sub += `. Contre ${vs} · ${rec.combats.toLocaleString("fr-FR")} combats en ${Math.round(rec.micros / 1000)} ms.`;
+  setHTML($("plan-steps"), b.steps.length
+    ? b.steps.map((st) => {
+        const [ic, verb] = STEP[st.kind] || ["i-card", ""];
+        const what = st.kind === "upgrade" ? st.name.toLowerCase() : esc(st.name);
+        const gold = st.kind === "sell" ? " <span>+1</span>" : st.kind === "buy" ? " <span>−3</span>" : "";
+        return `<li class="${st.kind}">${icon(ic)}<div><b>${verb}</b> ${what}${gold}</div></li>`;
+      }).join("")
+    : `<li class="keep">${icon("i-card")}<div><b>Garder</b> ton board tel quel</div></li>`);
+  const tone = b.win >= 0.6 ? "" : b.win >= 0.35 ? "mid" : "low";
+  let side = "de victoire estimée au prochain combat";
+  if (b.steps.length && pct(b.win) !== pct(rec.baseline.win)) side += `, contre ${pct(rec.baseline.win)} % sans rien faire`;
+  setHTML($("plan-odds"), `<b class="big ${tone}">${pct(b.win)} %</b><span>${side}</span>`);
+  let sub = rec.synthetic
+    ? "Simulé contre des boards types de ce tour, tes adversaires étant encore inconnus"
+    : `Simulé contre ${rec.opponents.join(", ")}`;
+  sub += ` (${num(rec.combats)} combats en ${Math.max(1, Math.round(rec.micros / 1000))} ms).`;
+  if (b.lethal >= 0.01) sub = `Risque de mort ${pct(b.lethal)} %. ` + sub;
+  sub += " Les cris de guerre et les effets d'or ne sont pas encore évalués.";
   $("plan-sub").textContent = sub;
 }
 
-// --- Réglages -----------------------------------------------------------------
+function renderFight(s, fight, fighting) {
+  show($("card-fight"), !!fight);
+  if (!fight) return;
+  $("fight-label").textContent = fighting ? "Combat en cours" : "Dernier combat";
+  $("fight-title").textContent = fight.title;
+  scale($("fight-scale"), fight.data.sim);
+  const res = fight.data.result;
+  const el = $("fight-result");
+  if (fighting || !res) {
+    el.textContent = fighting ? "Résultat à la fin de l'animation." : "";
+    el.className = "outcome wait";
+  } else {
+    el.textContent = `Résultat : ${RES_LABEL[res].toLowerCase()}${fight.data.damage ? `, ${fight.data.damage} dégâts` : ""}`;
+    el.className = "outcome " + res;
+  }
+  $("fight-text").textContent = fight.text;
+  $("fight-text").className = "card-text" + (fight.level === "danger" ? " danger" : "");
+}
+
+function renderNext(s, preview) {
+  const n = s.next_opponent;
+  const on = s.phase === "shop" && !!n;
+  show($("card-next"), on);
+  if (!on) return;
+  const kb = s.next_opponent_board;
+  const ago = kb ? s.turn - kb.turn : 0;
+  const seen = !kb ? "Board encore inconnu" : ago <= 0 ? "Board vu ce tour" : `Board vu il y a ${ago} tour${ago > 1 ? "s" : ""}`;
+  setHTML($("next-hero"), `<i style="background-image:url('${esc(n.art)}')"></i><div><b>${esc(n.name)}</b><small>${n.hp} PV, taverne ${n.tier}. ${seen}.</small></div>`);
+  const sim = preview && preview.data && preview.data.sim;
+  scale($("next-scale"), sim);
+  $("next-text").textContent = sim ? preview.text : "Sa force sera estimée dès qu'on aura vu son board.";
+  setHTML($("next-board"), kb ? board(kb.board, "") : "");
+}
+
+function renderOdds(s, odds) {
+  const d = s.phase === "shop" && odds && odds.data;
+  const items = [];
+  for (const r of (d && d.pairs) || []) {
+    const rolls = r.p_turn > 0 ? `${pct(r.p_turn)} % en relançant avec tout ton or` : "Garde 3 pièces pour l'acheter";
+    items.push(`<li><b>Triple ${esc(r.name)}</b><span class="p">${pct(r.p_refresh)} %</span>
+      <span class="bar"><i style="width:${pct(r.p_refresh)}%"></i></span><small>Par taverne. ${rolls}.</small></li>`);
+  }
+  for (const r of (d && d.races) || []) {
+    items.push(`<li><b>${RACE[r.race] || r.race}</b><span class="p">${pct(r.p_refresh)} %</span>
+      <span class="bar"><i style="width:${pct(r.p_refresh)}%"></i></span>
+      <small>D'en voir au moins un par taverne, ${fr(r.expected)} en moyenne. ${r.on_board} sur ton board.</small></li>`);
+  }
+  if (d && d.lobby && d.lobby.length) items.push(`<li><small>Types vus dans la partie : ${d.lobby.map((r) => RACE[r] || r).join(", ")}.</small></li>`);
+  show($("card-odds"), items.length > 0);
+  setHTML($("odds"), items.join(""));
+}
+
+function renderEnd(s) {
+  const on = s.phase === "over";
+  show($("card-end"), on);
+  if (!on) return;
+  $("end-place").textContent = s.place ? `${ordinal(s.place)} place` : "Partie finie";
+  const h = s.history || [];
+  const count = (r) => h.filter((x) => x.result === r).length;
+  $("end-text").textContent = `${h.length} combats : ${count("win")} victoires, ${count("tie")} égalités, ${count("loss")} défaites.`;
+}
+
+function renderHistory(s, accuracy, fighting) {
+  const h = s.history || [];
+  show($("card-history"), h.length > 0);
+  setHTML($("history"), h.map((x) => `<span class="chip ${x.result}" title="Tour ${x.turn} : ${RES_LABEL[x.result].toLowerCase()}${x.damage ? `, ${x.damage} dégâts` : ""}">${RES_SHORT[x.result]}${x.damage ? `<small>${x.damage}</small>` : ""}</span>`).join(""));
+  $("accuracy").textContent = accuracy && !fighting ? accuracy.text : "";
+}
+
+// --- Réglages -----------------------------------------------------------------------
 $("settings-btn").addEventListener("click", () => {
   const open = $("settings").hidden;
   $("settings").hidden = !open;
@@ -219,18 +325,18 @@ $("hs-dir-save").addEventListener("click", async () => {
     const found = await invoke("set_hearthstone_dir", { dir: $("hs-dir").value });
     $("hs-dir-result").textContent = !$("hs-dir").value.trim()
       ? "Détection automatique rétablie."
-      : found ? "Dossier enregistré : Hearthstone trouvé." : "Dossier enregistré, mais aucun dossier Logs ni Hearthstone.exe dedans. Vérifie le chemin.";
+      : found ? "Dossier enregistré : Hearthstone trouvé." : "Dossier enregistré, mais il ne contient ni dossier Logs ni Hearthstone.exe. Vérifie le chemin.";
   } catch (e) {
     $("hs-dir-result").textContent = `Enregistrement impossible : ${e}`;
   }
 });
 
-// --- Mises à jour -------------------------------------------------------------
+// --- Mises à jour -------------------------------------------------------------------
 async function checkUpdate() {
   try {
     const u = await invoke("check_update");
     if (!u) return;
-    $("update-text").textContent = `Nouvelle version ${u.version} disponible.`;
+    $("update-text").textContent = `Version ${u.version} disponible.`;
     $("update").hidden = false;
   } catch (e) {
     console.warn("Vérification des mises à jour impossible :", e);
@@ -247,7 +353,7 @@ $("update-btn").addEventListener("click", async () => {
   }
 });
 
-// --- Démarrage ----------------------------------------------------------------
+// --- Démarrage ----------------------------------------------------------------------
 async function start() {
   if (!TAURI) {
     if (window.MOCK_PAYLOAD) render(window.MOCK_PAYLOAD);
@@ -260,6 +366,4 @@ async function start() {
   checkUpdate();
   setInterval(checkUpdate, 6 * 3600 * 1000);
 }
-// Repasse du combat à la prévision quand la fenêtre d'affichage expire
-setInterval(() => last && render(last), 2000);
 start();

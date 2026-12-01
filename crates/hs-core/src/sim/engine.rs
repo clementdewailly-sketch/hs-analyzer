@@ -364,7 +364,7 @@ impl<'a> Combat<'a> {
             };
             let swings = self.get(turn, uid).map_or(1, |m| m.windfury.max(1));
             for _ in 0..swings {
-                if self.get(turn, uid).map_or(true, |m| !m.alive()) || self.boards[1 - turn].is_empty() {
+                if self.get(turn, uid).is_none_or(|m| !m.alive()) || self.boards[1 - turn].is_empty() {
                     break;
                 }
                 self.attack(turn, uid, None);
@@ -413,7 +413,7 @@ impl<'a> Combat<'a> {
 
     fn attack_inner(&mut self, side: usize, a: u32, forced: Option<u32>) {
         let enemy = 1 - side;
-        let mut t = match forced.filter(|t| self.get(enemy, *t).map_or(false, |m| m.alive())) {
+        let mut t = match forced.filter(|t| self.get(enemy, *t).is_some_and(|m| m.alive())) {
             Some(t) => t,
             None => match self.pick_target(enemy) {
                 Some(t) => t,
@@ -425,17 +425,17 @@ impl<'a> Combat<'a> {
         }
 
         // Ralliement, puis déclencheurs « quand un allié attaque »
-        if self.get(side, a).map_or(false, |m| m.rally) {
+        if self.get(side, a).is_some_and(|m| m.rally) {
             effects::rally(self, side, a, t);
         }
         effects::on_friendly_attack(self, side, a, t);
         if self.boards.iter().flatten().any(|m| m.hp <= 0) {
             self.resolve_deaths();
         }
-        if self.get(side, a).map_or(true, |m| !m.alive()) {
+        if self.get(side, a).is_none_or(|m| !m.alive()) {
             return;
         }
-        if self.get(enemy, t).map_or(true, |m| !m.alive()) {
+        if self.get(enemy, t).is_none_or(|m| !m.alive()) {
             match self.pick_target(enemy) {
                 Some(n) => t = n,
                 None => return,
@@ -464,7 +464,7 @@ impl<'a> Combat<'a> {
             self.damage(Some((side, a)), enemy, v, atk);
         }
         self.damage(Some((enemy, t)), side, a, def_atk);
-        let killed = self.get(enemy, t).map_or(false, |m| m.hp <= 0);
+        let killed = self.get(enemy, t).is_some_and(|m| m.hp <= 0);
         let excess = if killed && before != i32::MAX { atk - before } else { 0 };
         let t_pos = self.idx(enemy, t);
         self.resolve_deaths();

@@ -409,7 +409,7 @@ fn fuzz_random_boards_never_panic() {
     let mut rng = SmallRng::seed_from_u64(42);
     let powers = ["", "TB_BaconShop_HP_069", "TB_BaconShop_HP_061", "BG22_HERO_002p", "BG23_HERO_201p", "BG22_HERO_305p", "TB_BaconShop_HP_107", "BG20_HERO_282p", "TB_BaconShop_HP_103"];
     for _ in 0..400 {
-        let mut mk = |rng: &mut SmallRng| -> Side {
+        let mk = |rng: &mut SmallRng| -> Side {
             let n = rng.gen_range(1..=7);
             let board = (0..n)
                 .map(|_| {

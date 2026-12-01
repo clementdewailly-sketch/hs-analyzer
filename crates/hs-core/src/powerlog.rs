@@ -203,7 +203,7 @@ impl Parser {
             }
         }
         // Reconnexion : l'état complet est réécrit dans CREATE_GAME, STATE=RUNNING compris.
-        if id == g.game_entity_id && g.entities.get(&id).map_or(false, |e| e.str("STATE") == "RUNNING") {
+        if id == g.game_entity_id && g.entities.get(&id).is_some_and(|e| e.str("STATE") == "RUNNING") {
             g.running = true;
         }
         if self.current_kind.take().is_some() {

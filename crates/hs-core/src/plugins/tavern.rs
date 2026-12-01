@@ -48,7 +48,7 @@ impl Tavern {
     }
 
     fn pool(&mut self, fx: &Effects) -> Arc<Pool> {
-        if self.pool.as_ref().map_or(true, |p| p.is_empty()) {
+        if self.pool.as_ref().is_none_or(|p| p.is_empty()) {
             self.pool = Some(Arc::new(Pool::from_effects(fx)));
         }
         self.pool.clone().unwrap_or_default()
