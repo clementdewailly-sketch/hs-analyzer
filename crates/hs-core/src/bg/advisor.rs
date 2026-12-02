@@ -60,6 +60,8 @@ pub struct RecruitInput {
     pub taken: HashMap<String, u32>,
     /// Sorts de taverne proposés
     pub spells: Vec<crate::bg::view::SpellOffer>,
+    /// Ma Divinité (elle se réveille en combat après 4 Aberrations alliées mortes)
+    pub deity: Option<crate::sim::Deity>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -126,12 +128,13 @@ pub struct Recommendation {
 
 /// Niveau de taverne « de référence » au tour donné.
 pub fn curve_tier(turn: i64) -> i32 {
+    // Niveau des joueurs qui finissent dans le top 4, mesuré dans les vrais lobbies
     match turn {
         ..=1 => 1,
-        2 | 3 => 2,
-        4 | 5 => 3,
-        6 | 7 => 4,
-        8 | 9 => 5,
+        2..=4 => 2,
+        5..=7 => 3,
+        8 | 9 => 4,
+        10 | 11 => 5,
         _ => 6,
     }
 }
@@ -334,6 +337,7 @@ fn my_side(c: &Ctx, p: &Plan) -> Side {
         hp_sdn: c.inp.hp_sdn,
         turn: c.inp.turn as i32,
         relay: None,
+        deity: c.inp.deity.clone(),
     }
 }
 
@@ -372,17 +376,48 @@ fn evaluate(c: &Ctx, p: &Plan, runs: u32) -> PlanEval {
     }
 }
 
+/// Évalue un board réellement posé contre les mêmes adversaires que le plan (débrief) :
+/// victoire et PV perdus attendus au prochain combat.
+pub fn evaluate_board(inp: &RecruitInput, board: &[MinionView], tier: i32, pool: &Pool, fx: &Effects, runs: u32) -> (f64, f64) {
+    let mut opponents: Vec<Opponent> = inp.opponents.iter().take(MAX_OPPONENTS).cloned().collect();
+    if opponents.is_empty() {
+        opponents = synthetic_opponents(inp, pool, fx);
+    }
+    let me = fx.prepare_side(&Side {
+        board: board.iter().map(|m| m.to_sim(fx)).collect(),
+        tier,
+        hero_hp: inp.hp.max(1) as i32,
+        gem_bonus: inp.gem_bonus,
+        hero_power: inp.hero_power.clone(),
+        hp_sdn: inp.hp_sdn,
+        turn: inp.turn as i32,
+        deity: inp.deity.clone(),
+        ..Default::default()
+    });
+    let (mut win, mut taken, mut wsum) = (0.0, 0.0, 0.0);
+    for (i, o) in opponents.iter().enumerate() {
+        let r = simulate(&me, &fx.prepare_side(&o.side), fx, runs, 0, Some(0x5eed_0000 + i as u64 * 104_729 + inp.turn as u64));
+        win += o.weight * r.win;
+        taken += o.weight * r.loss * r.avg_damage_taken;
+        wsum += o.weight;
+    }
+    let wsum = if wsum > 0.0 { wsum } else { 1.0 };
+    (win / wsum, taken / wsum)
+}
+
 /// Ce que le plan rapporte pour les tours suivants (en équivalent PV).
 fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     let mut v = 0.0;
     if p.upgrade {
         let curve = curve_tier(inp.turn);
+        // Rattraper la courbe vaut cher ; la devancer beaucoup moins (mesuré au labo avec un
+        // joueur guidé : 3,5 / 1 le faisait monter trop vite et finir 5,8e en moyenne)
         let base = if inp.tier < curve {
             5.0
         } else if inp.tier == curve {
-            3.5
-        } else {
             1.0
+        } else {
+            0.3
         };
         // Avec peu de PV, la survie immédiate passe avant le niveau.
         v += base * (inp.hp as f64 / 25.0).clamp(0.35, 1.2);

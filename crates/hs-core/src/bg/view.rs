@@ -129,6 +129,8 @@ pub struct CombatSnapshot {
     pub damage_cap: i64,
     /// Duo : les quatre bandes, dans l'ordre de passage
     pub duo: Option<DuoSnapshot>,
+    /// Divinités (moi, adversaire) : la carte qu'elles réveillent et leurs stats
+    pub deities: [Option<crate::sim::Deity>; 2],
     /// Board de l'adversaire vu la fois précédente (pour mesurer sa progression)
     #[serde(skip)]
     pub opp_prev: Option<KnownBoard>,
@@ -175,6 +177,8 @@ pub struct KnownBoard {
     /// Niveau de taverne et triples du joueur quand on a vu ce board
     pub tier: i64,
     pub triples: i64,
+    /// Sa Divinité vue à ce combat
+    pub deity: Option<crate::sim::Deity>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -205,6 +209,8 @@ pub struct BgState {
     /// Duo : PLAYER_ID du coéquipier et du coéquipier du prochain adversaire
     pub teammate: Option<i64>,
     pub next_opponent_mate: Option<i64>,
+    /// Ma Divinité (sceau de la saison), si j'en ai une
+    pub deity: Option<crate::sim::Deity>,
 }
 
 /// Taverne de Bob pendant le recrutement.

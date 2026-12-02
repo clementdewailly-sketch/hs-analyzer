@@ -1,6 +1,7 @@
 //! Le labo en ligne de commande.
 //!   lab calibrate <cards.json> <real.json> <dossier>   cale le labo sur les vraies parties
 //!   lab run <cards.json> <dossier> <parties>            joue, exporte, teste les projections
+//!   lab guided <cards.json> <dossier> <parties>         un joueur suit le conseiller : que valent ses conseils ?
 use std::collections::HashMap;
 use std::io::Write;
 
@@ -40,11 +41,20 @@ fn arena<'a>(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Arena<'a> {
             .collect();
         a = a.with_text(text, f.parse().unwrap_or(1.0));
     }
-    let Ok(path) = std::env::var("LAB_EFFECTS") else { return a };
+    // Sorts de la taverne achetés par les bots (LAB_SPELLS=1)
+    let spells = |a: Arena<'a>| -> Arena<'a> {
+        let (Ok(_), Some(db)) = (std::env::var("LAB_SPELLS"), CARDS.get()) else { return a };
+        let list: Vec<(String, i32)> = db.cards.values().filter(|c| c.kind == "BATTLEGROUND_SPELL" && (1..=6).contains(&c.tech_level)).map(|c| (c.id.clone(), c.tech_level)).collect();
+        let text = list.iter().filter_map(|(id, _)| hs_core::bg::cardtext::parse_spell(&db.cards[id].text, fx.sdn_of(id)).map(|t| (id.clone(), t))).collect();
+        let a = a.with_spells(list, text);
+        eprintln!("sorts achetables : {}", a.spells.len());
+        a
+    };
+    let Ok(path) = std::env::var("LAB_EFFECTS") else { return spells(a) };
     let b: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let table = serde_json::from_value(b["tavern"].clone()).unwrap_or_default();
     let boost = serde_json::from_value(b["shop_boost"].clone()).unwrap_or_default();
-    a.with_measured(table, boost)
+    spells(a.with_measured(table, boost))
 }
 
 fn quantile(v: &mut [f64], q: f64) -> f64 {
@@ -267,7 +277,7 @@ fn eval_projections(recs: &[Record], train: &Growth, fx: &Effects, pool: &Pool, 
                 if !ks.contains(&k) || a.size < 2 || b.size == 0 {
                     continue;
                 }
-                let kb = KnownBoard { turn: a.round as i64, board: view(a), hero_power: None, gem_bonus: (0, 0), tier: a.tier as i64, triples: a.triples as i64 };
+                let kb = KnownBoard { turn: a.round as i64, board: view(a), hero_power: None, gem_bonus: (0, 0), tier: a.tier as i64, triples: a.triples as i64, deity: None };
                 let now = Now { turn: b.round as i64, tier: b.tier as i64, triples: b.triples as i64, streak: b.streak };
                 let sc = projection::project_with(train, pr, &kb, &now, &odds, pool, fx, (a.game << 8) ^ a.pid as u64);
                 if sc.len() != 3 {
@@ -357,11 +367,52 @@ fn run_lab(a: &[String]) {
     std::fs::write(format!("{dir}/params.json"), serde_json::to_string_pretty(&pr).unwrap()).unwrap();
 }
 
+/// Place du joueur 0 avec et sans le conseiller, sur les mêmes parties.
+fn guided(a: &[String]) {
+    let (fx, pool) = setup(&a[0]);
+    let games: u64 = a[2].parse().unwrap();
+    let cfg: Config = serde_json::from_str(&std::fs::read_to_string(format!("{}/config.json", a[1])).unwrap()).unwrap();
+    let t0 = std::time::Instant::now();
+    for with in [false, true] {
+        let mut arena = arena(cfg.clone(), &pool, &fx);
+        arena.guided = with.then_some(0);
+        let (mut place, mut top4, mut win) = (0.0, 0, 0);
+        let mut by_round = [(0.0, 0.0, 0.0, 0); 13];
+        for g in 0..games {
+            let log = arena.play(1000 + g);
+            for r in log.records.iter().filter(|r| r.pid == 0 && r.round < 13) {
+                let x = &mut by_round[r.round];
+                x.0 += r.tier as f64;
+                x.1 += r.stats as f64;
+                x.2 += r.hp as f64;
+                x.3 += 1;
+            }
+            let p = log.records.iter().find(|r| r.pid == 0).map_or(8, |r| r.placement);
+            place += p as f64;
+            top4 += usize::from(p <= 4);
+            win += usize::from(p == 1);
+        }
+        let n = games as f64;
+        println!(
+            "{} : place moyenne {:.2}, top 4 {:.0} %, 1re place {:.0} % ({} parties, {:.0} s)",
+            if with { "Joueur guidé par le conseiller" } else { "Même joueur, en bot ordinaire" },
+            place / n,
+            100.0 * top4 as f64 / n,
+            100.0 * win as f64 / n,
+            games,
+            t0.elapsed().as_secs_f64()
+        );
+        let rows: Vec<String> = by_round.iter().enumerate().skip(2).step_by(2).filter(|(_, x)| x.3 > 0).map(|(r, x)| format!("T{r} niv {:.1} stats {:.0} PV {:.0}", x.0 / x.3 as f64, x.1 / x.3 as f64, x.2 / x.3 as f64)).collect();
+        println!("  {}", rows.join(" | "));
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a[0].as_str() {
         "calibrate" => calibrate(&a[1..]),
         "run" => run_lab(&a[1..]),
+        "guided" => guided(&a[1..]),
         _ => eprintln!("usage : lab calibrate|run …"),
     }
 }

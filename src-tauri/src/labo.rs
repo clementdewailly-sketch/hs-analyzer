@@ -30,10 +30,18 @@ const REFRESH: u32 = 15;
 pub fn spawn(cards: Arc<RwLock<CardDb>>, brain: SharedBrain, settings: Arc<RwLock<Settings>>, dir: PathBuf) {
     let _ = std::thread::Builder::new().name("labo".into()).spawn(move || {
         let path = dir.join("labo.json");
+        let cfg_path = dir.join("labo_config.json");
+        // Le calage du dépôt, puis ce que le recalage sur tes parties en a fait
+        let mut cfg = std::fs::read_to_string(&cfg_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(Arena::default_config);
         let mut table: Forecast = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        GAMES.store(table.games, Ordering::Relaxed);
+        let duo_path = dir.join("labo_duo.json");
+        let mut duo: Forecast = std::fs::read_to_string(&duo_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(Forecast::duo);
+        GAMES.store(table.games + duo.games, Ordering::Relaxed);
         if table.games > 0 {
             forecast::set(table.clone());
+        }
+        if duo.games > 0 {
+            forecast::set(duo.clone());
         }
         std::thread::sleep(Duration::from_secs(30));
         let mut saved = Instant::now();
@@ -46,38 +54,55 @@ pub fn spawn(cards: Arc<RwLock<CardDb>>, brain: SharedBrain, settings: Arc<RwLoc
             RUNNING.store(true, Ordering::Relaxed);
             // Le labo avec les cartes, les textes lus et les effets mesurés du moment
             let mut fx = Effects::new();
-            {
+            let spells: Vec<(String, i32)> = {
                 let db = cards.read().unwrap_or_else(|e| e.into_inner());
                 fx.load_cards(&db.golden_to_base, db.sim_cards());
                 fx.load_texts(db.cards.values().map(|c| (c.id.as_str(), c.text.as_str())));
-            }
+                db.cards.values().filter(|c| c.kind == "BATTLEGROUND_SPELL" && (1..=6).contains(&c.tech_level)).map(|c| (c.id.clone(), c.tech_level)).collect()
+            };
+            let spell_text = spells.iter().filter_map(|(id, _)| cardtext::get(id).map(|t| (id.clone(), t))).collect();
             let pool = Pool::from_effects(&fx);
             let text = pool.cards.iter().filter_map(|c| cardtext::get(&c.id).map(|t| (c.id.clone(), t))).collect();
-            let (tavern, boost) = {
+            let (tavern, boost, real) = {
                 let b = brain.lock().unwrap_or_else(|e| e.into_inner());
-                (b.tavern.clone(), b.shop_boost.clone())
+                (b.tavern.clone(), b.shop_boost.clone(), b.growth.clone())
             };
-            let arena = Arena::new(Arena::default_config(), &pool, &fx).with_text(text, cardtext::TEXT_FACTOR).with_measured(tavern, boost);
+            let mut seen: Vec<(usize, f64)> = Vec::new();
+            let mut arena = Arena::new(cfg.clone(), &pool, &fx).with_text(text, cardtext::TEXT_FACTOR).with_measured(tavern, boost).with_spells(spells.clone(), spell_text);
             for _ in 0..REFRESH {
                 if !settings.read().unwrap_or_else(|e| e.into_inner()).lab_enabled {
                     break;
                 }
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    arena.duo = false;
                     for _ in 0..BATCH {
                         let seed = table.games.wrapping_mul(7919).wrapping_add(17);
-                        arena.feed(&mut table, seed);
+                        seen.extend(arena.feed(&mut table, seed));
+                    }
+                    // Quelques parties en Duo, pour la place prévue des équipes
+                    arena.duo = true;
+                    for _ in 0..BATCH / 4 {
+                        let seed = duo.games.wrapping_mul(6007).wrapping_add(29);
+                        arena.feed(&mut duo, seed);
                     }
                 }));
                 if r.is_err() {
                     log::error!("labo : une partie simulée a échoué");
                 }
-                GAMES.store(table.games, Ordering::Relaxed);
+                GAMES.store(table.games + duo.games, Ordering::Relaxed);
                 forecast::set(table.clone());
+                forecast::set(duo.clone());
                 if saved.elapsed() > Duration::from_secs(300) {
                     let _ = std::fs::write(&path, serde_json::to_string(&table).unwrap_or_default());
+                    let _ = std::fs::write(&duo_path, serde_json::to_string(&duo).unwrap_or_default());
                     saved = Instant::now();
                 }
                 std::thread::sleep(PAUSE);
+            }
+            // Recalage : le labo se rapproche des boards réellement vus dans tes parties
+            if let Some(gap) = Arena::recalibrate(&mut cfg, &seen, &real, 8) {
+                log::info!("labo : recalé sur tes parties (écart moyen x{gap:.2})");
+                let _ = std::fs::write(&cfg_path, serde_json::to_string(&cfg).unwrap_or_default());
             }
         }
     });

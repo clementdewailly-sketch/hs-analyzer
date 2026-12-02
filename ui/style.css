@@ -426,3 +426,12 @@ body.bob-on .bob-fab { display: none; }
 /* Place prévue par le labo */
 .fact.forecast { gap: 6px; }
 .fact.forecast small { color: var(--ash); font-size: 12px; }
+
+/* Débrief de fin de partie */
+.debrief h3 { font: 600 16px var(--display); margin: 14px 0 4px; color: var(--brass); }
+.debrief p { color: var(--ash); margin: 0 0 8px; }
+.debrief ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 260px; overflow-y: auto; }
+.debrief li { display: grid; grid-template-columns: 64px 1fr auto; gap: 8px; padding: 5px 8px; border-radius: var(--r); background: var(--wood-hi); font-size: 13px; }
+.debrief li.worse { box-shadow: inset 3px 0 0 var(--loss); }
+.debrief li.better { box-shadow: inset 3px 0 0 var(--win); }
+.debrief li span:last-child { color: var(--parchment); font-variant-numeric: tabular-nums; }

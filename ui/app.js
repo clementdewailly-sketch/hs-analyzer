@@ -114,7 +114,7 @@ function render(p) {
   renderFight(s, fight, fighting);
   renderNext(s, find("combat_sim", "preview"));
   renderOdds(s, find("tavern", "odds"));
-  renderEnd(s);
+  renderEnd(s, find("tavern", "debrief"));
   renderHistory(s, find("combat_sim", "accuracy"), fighting);
 
   // Conseils des futurs plugins
@@ -136,10 +136,12 @@ function renderFacts(s, find) {
 // Place prévue par le labo pour le board du dernier combat
 function forecastFact(s, find) {
   const f = find("lab", "forecast");
-  if (!f || s.phase === "over" || s.duo || f.data.turn < s.turn - 1) return "";
+  if (!f || s.phase === "over" || f.data.turn < s.turn - 1) return "";
   const d = f.data;
-  const tip = `Au labo, les joueurs dans ta situation (tour ${d.turn}, board plus fort que ${Math.round(d.strength * 100)} % des boards typiques, mêmes PV) finissent en moyenne ${dec(d.place)}e, top 4 dans ${Math.round(d.top4 * 100)} % des cas. ${d.n} joueurs comparables sur ${d.games} parties simulées.`;
-  return `<span class="fact forecast" title="${esc(tip)}">Place prévue <b>${dec(d.place)}</b><small>top 4 : ${Math.round(d.top4 * 100)} %</small></span>`;
+  const top = d.duo ? "top 2" : "top 4";
+  const who = d.duo ? "les équipes dans votre situation" : "les joueurs dans ta situation";
+  const tip = `Au labo, ${who} (tour ${d.turn}, board plus fort que ${Math.round(d.strength * 100)} % des boards typiques, mêmes PV) finissent en moyenne ${dec(d.place)}e${d.duo ? " sur 4" : ""}, ${top} dans ${Math.round(d.top4 * 100)} % des cas. ${d.n} cas comparables sur ${d.games} parties simulées.`;
+  return `<span class="fact forecast" title="${esc(tip)}">Place prévue <b>${dec(d.place)}${d.duo ? "/4" : ""}</b><small>${top} : ${Math.round(d.top4 * 100)} %</small></span>`;
 }
 
 // Le portrait du tavernier choisi dans le jeu (Bob ou un de ses costumes).
@@ -351,10 +353,22 @@ function renderOdds(s, odds) {
   setHTML($("odds"), items.join(""));
 }
 
-function renderEnd(s) {
+function renderEnd(s, debrief) {
   const on = s.phase === "over";
   show($("card-end"), on);
   if (!on) return;
+  // Débrief : tes choix comparés au plan conseillé, tour par tour
+  const d = debrief && debrief.data;
+  if (d && d.turns.length) {
+    const rows = d.turns.map((t) => {
+      const gap = t.plan_win - t.actual_win;
+      const cls = gap >= 0.05 ? "worse" : gap <= -0.05 ? "better" : "same";
+      return `<li class="${cls}"><b>Tour ${t.turn}</b><span>Conseil : ${esc(t.plan)} (${pct(t.plan_win)} %)</span><span>Ton board : ${pct(t.actual_win)} %</span></li>`;
+    });
+    setHTML($("end-debrief"), `<h3>Débrief</h3><p>${d.followed} tour${d.followed > 1 ? "s" : ""} sur ${d.total} au niveau du conseil (à 3 points près).</p><ol>${rows.join("")}</ol>`);
+  } else {
+    setHTML($("end-debrief"), "");
+  }
   $("end-place").textContent = s.place ? `${ordinal(s.place)} place` : "Partie finie";
   const h = s.history || [];
   const count = (r) => h.filter((x) => x.result === r).length;

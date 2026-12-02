@@ -513,3 +513,87 @@ fn ruthless_overseer_avenges_on_the_biggest_enemy() {
         );
     });
 }
+
+// --- Divinité ---------------------------------------------------------------------------
+
+fn aberration(atk: i32, hp: i32) -> Minion {
+    Minion { races: 1 << 10, ..m(atk, hp) }
+}
+
+fn deity_winrate(deity: Option<Deity>) -> (f64, f64) {
+    let fx = Effects::new();
+    let me = Side { deity, ..side((0..4).map(|_| aberration(1, 1)).collect(), 1) };
+    let r = simulate(&me, &side(vec![m(3, 30)], 1), &fx, 500, 0, Some(3));
+    (r.win, r.loss)
+}
+
+#[test]
+fn the_deity_wakes_up_after_four_allied_aberrations_die() {
+    assert!(deity_winrate(None).1 > 0.99, "quatre 1/1 ne battent pas un 3/30");
+    let (win, _) = deity_winrate(Some(Deity { card_id: "BGFYM_009".into(), atk: 40, hp: 40 }));
+    assert!(win > 0.99, "N'Zoth 40/40 réveillé gagne le combat ({win})");
+}
+
+#[test]
+fn cthun_shares_its_stats_with_the_other_minions() {
+    let fx = Effects::new();
+    let mut rng = SmallRng::seed_from_u64(5);
+    let me = Side { deity: Some(Deity { card_id: "BGFYM_000".into(), atk: 9, hp: 9 }), ..side((0..4).map(|_| aberration(1, 1)).chain([m(0, 50), m(0, 50), m(0, 50)]).collect(), 1) };
+    let mut c = Combat::new(&me, &side(vec![m(1, 200)], 1), &fx, &mut rng, 0);
+    // Tuer les quatre Aberrations d'un coup
+    let ids: Vec<u32> = c.boards[0].iter().filter(|x| x.races & (1 << 10) != 0).map(|x| x.uid).collect();
+    for id in ids {
+        c.damage(None, 0, id, 5);
+    }
+    c.resolve_deaths();
+    let others: Vec<(i32, i32)> = c.boards[0].iter().filter(|x| !is_deity_id(&x.card_id)).map(|x| (x.atk, x.hp)).collect();
+    assert_eq!(others.iter().map(|x| x.0).sum::<i32>(), 9, "{others:?}");
+    assert_eq!(others.iter().map(|x| x.1).sum::<i32>(), 150 + 9, "{others:?}");
+    assert!(c.boards[0].iter().any(|x| is_deity_id(&x.card_id)), "C'Thun est sur le board");
+}
+
+fn is_deity_id(id: &str) -> bool {
+    id.starts_with("BGFYM")
+}
+
+#[test]
+fn hammer_ace_buffs_the_board_once_when_a_shield_pops() {
+    let fx = Effects::new();
+    let mut ace = card(&fx, "BG37_019");
+    (ace.atk, ace.hp, ace.sdn) = (4, 4, [2, 2, 0, 0]);
+    let shielded = || Minion { divine_shield: true, ..m(1, 10) };
+    with_combat(vec![ace, shielded(), shielded()], vec![m(1, 1)], |c| {
+        let (a, b) = (c.boards[0][1].uid, c.boards[0][2].uid);
+        c.damage(None, 0, a, 3);
+        c.damage(None, 0, b, 3);
+        let s: Vec<(i32, i32)> = c.boards[0].iter().map(|x| (x.atk, x.hp)).collect();
+        assert_eq!(s, vec![(6, 6), (3, 12), (3, 12)], "une seule fois par combat");
+    });
+}
+
+#[test]
+fn defense_mechanism_shields_another_ally_when_attacked() {
+    let fx = Effects::new();
+    let mut mech = card(&fx, "BG37_182");
+    (mech.atk, mech.hp, mech.taunt) = (3, 10, true);
+    with_combat(vec![mech, m(1, 1)], vec![m(1, 50)], |c| {
+        let a = c.boards[1][0].uid;
+        c.attack(1, a, None);
+        assert!(c.boards[0][1].divine_shield, "l'autre serviteur gagne Bouclier divin");
+        assert!(!c.boards[0][0].divine_shield);
+    });
+}
+
+#[test]
+fn vindictive_preacher_feeds_the_sleeping_deity() {
+    let fx = Effects::new();
+    let mut preacher = card(&fx, "BG37_054");
+    (preacher.atk, preacher.hp, preacher.sdn) = (2, 7, [1, 5, 5, 0]);
+    let me = Side { deity: Some(Deity { card_id: "BGFYM_009".into(), atk: 1, hp: 1 }), ..side(vec![preacher, m(1, 1)], 1) };
+    let mut rng = SmallRng::seed_from_u64(1);
+    let mut c = Combat::new(&me, &side(vec![m(1, 1)], 1), &fx, &mut rng, 0);
+    let victim = c.boards[0][1].uid;
+    c.destroy(0, victim);
+    c.resolve_deaths();
+    assert_eq!(c.sides[0].deity.as_ref().map(|d| (d.atk, d.hp)), Some((6, 6)));
+}

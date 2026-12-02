@@ -25,11 +25,23 @@ pub fn load(db: &crate::carddb::CardDb, fx: &crate::sim::Effects) {
         .cards
         .values()
         .filter(|c| c.id.starts_with("BG") || c.id.starts_with("TB_Bacon") || c.id.starts_with("EBG"))
-        .filter_map(|c| parse(&c.text, fx.sdn_of(&c.id)).map(|t| (c.id.clone(), t)))
+        .filter_map(|c| {
+            let sdn = fx.sdn_of(&c.id);
+            if c.kind == "BATTLEGROUND_SPELL" { parse_spell(&c.text, sdn) } else { parse(&c.text, sdn) }.map(|t| (c.id.clone(), t))
+        })
         .collect();
     if let Ok(mut w) = TEXTS.write() {
         *w = Some(map);
     }
+}
+
+/// Effet immédiat d'un sort de la taverne (sauf ceux qui ne durent qu'un combat ou un tour).
+pub fn parse_spell(text: &str, sdn: [i32; 4]) -> Option<TextFx> {
+    let t = clean(text, sdn);
+    if t.contains("début du combat") || t.contains("jusqu'au prochain") || t.contains("dure ") {
+        return None;
+    }
+    parse(&format!("Cri de guerre : {text}"), sdn)
 }
 
 /// L'effet lu dans le texte d'une carte, s'il y en a un.

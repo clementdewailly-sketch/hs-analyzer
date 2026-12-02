@@ -300,6 +300,19 @@ impl BgTracker {
         }
     }
 
+    /// La Divinité d'un camp : le sceau « Divinité secrète » qu'il contrôle (le plus récent), avec la
+    /// carte réveillée ({5}) et ses stats ({1}/{2}).
+    fn deity(db: &CardDb, g: &Game, controller: i64) -> Option<crate::sim::Deity> {
+        let e = g
+            .entities
+            .values()
+            .filter(|e| e.card_id == "BG_OldGod" && e.int("BACON_DEITY_SIGIL") == 1 && e.controller() == controller && e.zone() != "REMOVEDFROMGAME")
+            .max_by_key(|e| e.id)?;
+        let dbf = Some(e.int("TAG_SCRIPT_DATA_NUM_6")).filter(|d| *d > 0).unwrap_or_else(|| e.int("BACON_EVOLUTION_CARD_ID"));
+        let card_id = db.cards.values().find(|c| c.dbf_id == dbf && dbf > 0)?.id.clone();
+        Some(crate::sim::Deity { card_id, atk: e.int("TAG_SCRIPT_DATA_NUM_2").max(1) as i32, hp: e.int("TAG_SCRIPT_DATA_NUM_3").max(1) as i32 })
+    }
+
     fn gem_bonus(&self, g: &Game, pid: Option<i64>) -> (i32, i32) {
         pid.and_then(|p| g.player(p)).map_or((0, 0), |p| {
             (p.int("BACON_BLOODGEMBUFFATKVALUE") as i32, p.int("BACON_BLOODGEMBUFFHEALTHVALUE") as i32)
@@ -464,6 +477,7 @@ impl BgTracker {
                 h.hp = *hp;
             }
         }
+        let deities = [Self::deity(&db, g, g.local_pid.unwrap_or(0)), Self::deity(&db, g, dummy)];
         drop(db);
         let snap = CombatSnapshot {
             turn,
@@ -477,6 +491,7 @@ impl BgTracker {
             trinkets: [my_tr, opp_tr],
             damage_cap: g.game_entity().map_or(0, |e| e.int("BACON_COMBAT_DAMAGE_CAP")),
             duo,
+            deities,
             opp_prev: self.last_boards.get(&opp_id).cloned(),
         };
         self.note_races(&snap.opp_board);
@@ -487,7 +502,7 @@ impl BgTracker {
                 self.note_races(&f.board);
                 self.last_boards.insert(f.player_id, {
                     let (tier, triples) = seen(f.player_id);
-                    KnownBoard { turn, board: f.board.clone(), hero_power: f.power.clone(), gem_bonus: (0, 0), tier, triples }
+                    KnownBoard { turn, board: f.board.clone(), hero_power: f.power.clone(), gem_bonus: (0, 0), tier, triples, deity: None }
                 });
             }
         }
@@ -495,7 +510,7 @@ impl BgTracker {
             let (tier, triples) = seen(opp_id);
             self.last_boards.insert(
                 opp_id,
-                KnownBoard { turn, board: opp_board, hero_power: snap.hero_powers[1].clone(), gem_bonus: snap.gem_bonus[1], tier, triples },
+                KnownBoard { turn, board: opp_board, hero_power: snap.hero_powers[1].clone(), gem_bonus: snap.gem_bonus[1], tier, triples, deity: snap.deities[1].clone() },
             );
         }
         self.events.push(BgEvent::CombatStart(Box::new(snap)));
@@ -702,6 +717,7 @@ impl BgTracker {
             hero_choice: self.hero_choice.clone().filter(|h| h.chosen.is_none()),
             discover: self.discover.clone(),
             duo: g.game_type.contains("DUO"),
+            deity: Self::deity(&db, g, g.local_pid.unwrap_or(0)),
             teammate: lp.map(|p| p.int("BACON_DUO_TEAMMATE_PLAYER_ID")).filter(|id| *id > 0),
             next_opponent_mate: lp.map(|p| p.int("NEXT_OPPONENT_TEAMMATE_PLAYER_ID")).filter(|id| *id > 0),
             bartender: {

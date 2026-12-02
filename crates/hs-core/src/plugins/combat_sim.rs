@@ -46,6 +46,7 @@ struct SideInfo<'a> {
     gem_bonus: (i32, i32),
     power: Option<&'a PowerView>,
     turn: i64,
+    deity: Option<&'a crate::sim::Deity>,
 }
 
 fn side(i: SideInfo, fx: &Effects) -> Side {
@@ -59,6 +60,7 @@ fn side(i: SideInfo, fx: &Effects) -> Side {
         hp_sdn: i.power.map_or([0; 4], |p| p.sdn),
         turn: i.turn as i32,
         relay: None,
+        deity: i.deity.cloned(),
     }
 }
 
@@ -78,6 +80,7 @@ fn duo_team(fighters: &[DuoFighter], snap: &CombatSnapshot, mine: bool, fx: &Eff
                     gem_bonus: if me_here { snap.gem_bonus[0] } else if !mine && i == 0 { snap.gem_bonus[1] } else { (0, 0) },
                     power: f.power.as_ref(),
                     turn: snap.turn,
+                    deity: None,
                 },
                 fx,
             )
@@ -176,11 +179,11 @@ impl Plugin for CombatSim {
                 }
                 let turn = ctx.tracker.turn;
                 let mut me = side(
-                    SideInfo { board: &snap.my_board, hero: snap.me.as_ref(), hand: &snap.my_hand, gem_bonus: snap.gem_bonus[0], power: snap.hero_powers[0].as_ref(), turn },
+                    SideInfo { board: &snap.my_board, hero: snap.me.as_ref(), hand: &snap.my_hand, gem_bonus: snap.gem_bonus[0], power: snap.hero_powers[0].as_ref(), turn, deity: snap.deities[0].as_ref() },
                     ctx.fx,
                 );
                 let mut opp = side(
-                    SideInfo { board: &snap.opp_board, hero: snap.opponent.as_ref(), hand: &[], gem_bonus: snap.gem_bonus[1], power: snap.hero_powers[1].as_ref(), turn },
+                    SideInfo { board: &snap.opp_board, hero: snap.opponent.as_ref(), hand: &[], gem_bonus: snap.gem_bonus[1], power: snap.hero_powers[1].as_ref(), turn, deity: snap.deities[1].as_ref() },
                     ctx.fx,
                 );
                 // Duo : combat en relais, les quatre bandes dans l'ordre de passage
@@ -272,7 +275,7 @@ impl CombatSim {
             return;
         }
         let me = side(
-            SideInfo { board: &st.board, hero: st.me.as_ref(), hand: &st.hand, gem_bonus: st.gem_bonus, power: st.hero_power.as_ref(), turn: st.turn },
+            SideInfo { board: &st.board, hero: st.me.as_ref(), hand: &st.hand, gem_bonus: st.gem_bonus, power: st.hero_power.as_ref(), turn: st.turn, deity: st.deity.as_ref() },
             ctx.fx,
         );
         let opp = side(
@@ -283,6 +286,7 @@ impl CombatSim {
                 gem_bonus: known.gem_bonus,
                 power: known.hero_power.as_ref(),
                 turn: st.turn,
+                deity: known.deity.as_ref(),
             },
             ctx.fx,
         );

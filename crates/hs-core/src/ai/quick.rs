@@ -8,7 +8,7 @@ use crate::bg::tavernfx;
 use crate::engine::Payload;
 
 /// Les questions proposées au joueur : (identifiant, question).
-pub const QUESTIONS: [(&str, &str); 9] = [
+pub const QUESTIONS: [(&str, &str); 10] = [
     ("plan", "Qu'est-ce que je fais ce tour ?"),
     ("level", "Je monte de niveau ?"),
     ("synergy", "Quelles offres vont avec mon board ?"),
@@ -18,6 +18,7 @@ pub const QUESTIONS: [(&str, &str); 9] = [
     ("last", "Qu'est-ce qui s'est passé au dernier combat ?"),
     ("cards", "Que font mes cartes ?"),
     ("hero", "Quel héros je prends ?"),
+    ("debrief", "Comment j'ai joué par rapport au conseil ?"),
 ];
 
 fn pct(x: f64) -> String {
@@ -80,6 +81,7 @@ pub fn answer(id: &str, p: &Payload) -> String {
         "last" => last(p),
         "cards" => cards(p),
         "hero" => hero(p),
+        "debrief" => debrief(p),
         _ => None,
     };
     text.unwrap_or_else(|| {
@@ -273,12 +275,17 @@ fn game(p: &Payload) -> Option<String> {
     if w + l > 0 {
         t.push_str(&format!(" {w} victoire(s), {l} défaite(s) jusqu'ici."));
     }
+    if let Some(d) = s.deity.as_ref().filter(|d| d.atk + d.hp > 2) {
+        t.push_str(&format!(" Ta Divinité : {}.", d.label()));
+    }
     if let Some(f) = find(p, "lab", "forecast") {
         if let (Some(place), Some(top4)) = (f["place"].as_f64(), f["top4"].as_f64()) {
             t.push_str(&format!(
-                " Ton board est plus fort que {} des boards typiques de ce tour ; au labo, les joueurs dans ta situation finissent en moyenne {:.1}e, top 4 dans {} des cas.",
+                " Ton board est plus fort que {} des boards typiques de ce tour ; au labo, {} finissent en moyenne {:.1}e, {} dans {} des cas.",
                 pct(f["strength"].as_f64().unwrap_or(0.5)),
+                if f["duo"] == true { "les équipes dans votre situation" } else { "les joueurs dans ta situation" },
                 place,
+                if f["duo"] == true { "top 2" } else { "top 4" },
                 pct(top4)
             ));
         }
@@ -360,4 +367,29 @@ fn hero(p: &Payload) -> Option<String> {
     known.sort_by(|a, b| a.1.total_cmp(&b.1));
     let (n, pl, g) = &known[0];
     Some(format!("Avec toi, {n} finit en moyenne {pl:.1}e ({g} partie(s)). C'est ton meilleur choix d'après tes résultats, mais avec si peu de parties, fie-toi aussi au lobby."))
+}
+
+fn debrief(p: &Payload) -> Option<String> {
+    let d = find(p, "tavern", "debrief")?;
+    let turns = d["turns"].as_array().filter(|t| !t.is_empty())?;
+    let gap = |t: &Value| t["plan_win"].as_f64().unwrap_or(0.0) - t["actual_win"].as_f64().unwrap_or(0.0);
+    let mut t = format!("Sur {} tours, {} au niveau de mon conseil.", turns.len(), d["followed"]);
+    let mut worst: Vec<&Value> = turns.iter().filter(|x| gap(x) >= 0.05).collect();
+    worst.sort_by(|a, b| gap(b).total_cmp(&gap(a)));
+    if worst.is_empty() {
+        t.push_str(" Rien à redire, tes choix valaient les miens !");
+    }
+    for x in worst.iter().take(2) {
+        t.push_str(&format!(
+            " Au tour {}, mon plan ({}) donnait {} de victoire, ton board {}.",
+            x["turn"],
+            x["plan"].as_str().unwrap_or(""),
+            pct(x["plan_win"].as_f64().unwrap_or(0.0)),
+            pct(x["actual_win"].as_f64().unwrap_or(0.0))
+        ));
+    }
+    if let Some(b) = turns.iter().filter(|x| gap(x) <= -0.05).max_by(|a, b| gap(b).total_cmp(&gap(a))) {
+        t.push_str(&format!(" Et au tour {}, tu as fait mieux que moi ({} contre {}) !", b["turn"], pct(b["actual_win"].as_f64().unwrap_or(0.0)), pct(b["plan_win"].as_f64().unwrap_or(0.0))));
+    }
+    Some(t)
 }

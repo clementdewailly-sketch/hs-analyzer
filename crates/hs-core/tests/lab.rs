@@ -33,3 +33,37 @@ fn the_forecast_puts_strong_boards_ahead() {
     assert!(strong + 1.0 < weak, "fort {strong:.2} contre faible {weak:.2}");
     assert!(top4_strong > top4_weak);
 }
+
+#[test]
+fn a_duo_game_ranks_four_teams_and_teammates_share_their_place() {
+    let fx = Effects::new();
+    let pool = Pool::from_effects(&fx);
+    let mut arena = Arena::new(Arena::default_config(), &pool, &fx);
+    arena.duo = true;
+    for game in 0..5 {
+        let log = arena.play(game);
+        let place = |p: usize| log.records.iter().find(|r| r.pid == p).map(|r| r.placement).unwrap();
+        let mut teams: Vec<usize> = (0..4).map(|t| place(2 * t)).collect();
+        assert!((0..4).all(|t| place(2 * t) == place(2 * t + 1)), "partie {game}");
+        teams.sort_unstable();
+        assert_eq!(teams, vec![1, 2, 3, 4], "partie {game}");
+        // PV partagés : les deux coéquipiers ont toujours les mêmes
+        for r in &log.records {
+            let mate = log.records.iter().find(|x| x.round == r.round && x.pid == r.pid ^ 1);
+            assert!(mate.is_none_or(|m| m.hp == r.hp));
+        }
+    }
+}
+
+#[test]
+fn a_bot_guided_by_the_advisor_plays_full_games() {
+    let fx = Effects::new();
+    let pool = Pool::from_effects(&fx);
+    let mut arena = Arena::new(Arena::default_config(), &pool, &fx);
+    arena.guided = Some(0);
+    let log = arena.play(3);
+    let mine: Vec<_> = log.records.iter().filter(|r| r.pid == 0).collect();
+    assert!(!mine.is_empty());
+    assert!(mine.iter().all(|r| r.size <= 7 && (1..=6).contains(&r.tier)));
+    assert!(mine.iter().any(|r| r.size >= 3), "le joueur guidé achète des serviteurs");
+}

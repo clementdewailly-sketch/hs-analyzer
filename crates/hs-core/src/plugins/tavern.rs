@@ -27,7 +27,19 @@ struct Job {
 
 struct Done {
     seq: u64,
+    input: RecruitInput,
     rec: Option<Recommendation>,
+}
+
+/// Un tour du débrief : le plan conseillé et ce que le board réellement posé valait.
+#[derive(Clone, Debug, serde::Serialize)]
+struct DebriefTurn {
+    turn: i64,
+    plan: String,
+    plan_win: f64,
+    actual_win: f64,
+    plan_hp_loss: f64,
+    actual_hp_loss: f64,
 }
 
 pub struct Tavern {
@@ -36,11 +48,14 @@ pub struct Tavern {
     seq: u64,
     /// Empreinte de la dernière demande (on ne recalcule pas un état identique)
     last_key: String,
+    /// Dernier plan conseillé et sa demande (pour le débrief)
+    last: Option<(RecruitInput, Recommendation)>,
+    debrief: Vec<DebriefTurn>,
 }
 
 impl Tavern {
     pub fn new() -> Self {
-        Tavern { pool: None, worker: None, seq: 0, last_key: String::new() }
+        Tavern { pool: None, worker: None, seq: 0, last_key: String::new(), last: None, debrief: Vec::new() }
     }
 
     fn worker(&mut self, fx: &Arc<RwLock<Effects>>) -> &Sender<Job> {
@@ -77,7 +92,7 @@ fn spawn_worker(fx: Arc<RwLock<Effects>>) -> (Sender<Job>, Receiver<Done>) {
                     let fx = fx.read().unwrap_or_else(|e| e.into_inner());
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| advisor::advise(&job.input, &job.pool, &fx))).ok()
                 };
-                if done_tx.send(Done { seq: job.seq, rec }).is_err() {
+                if done_tx.send(Done { seq: job.seq, input: job.input, rec }).is_err() {
                     return;
                 }
             }
@@ -130,6 +145,7 @@ fn opponents(st: &BgState, ctx: &Ctx, pool: &Pool) -> (Vec<Opponent>, Vec<serde_
                 hero_power: kb.hero_power.as_ref().map_or(String::new(), |p| p.card_id.clone()),
                 hp_sdn: kb.hero_power.as_ref().map_or([0; 4], |p| p.sdn),
                 turn: st.turn as i32,
+                deity: kb.deity.clone(),
                 ..Default::default()
             };
             let weight = if is_next { 2.0 * s.weight } else { 1.0 } * stale;
@@ -224,6 +240,52 @@ fn step_text(s: &Step) -> String {
     }
 }
 
+impl Tavern {
+    /// Fin du recrutement : le board réellement posé, évalué contre les mêmes adversaires que le
+    /// plan conseillé.
+    fn debrief_turn(&mut self, snap: &crate::bg::CombatSnapshot, ctx: &mut Ctx) {
+        let Some((inp, rec)) = self.last.take().filter(|(_, r)| r.turn == snap.turn) else { return };
+        let pool = self.pool(ctx.fx);
+        let tier = snap.me.as_ref().map_or(inp.tier, |h| h.tier as i32);
+        // En Duo, le combat peut s'ouvrir sur le board du coéquipier : on reprend alors le tien
+        let board = if snap.my_board.is_empty() { ctx.tracker.state(ctx.game).board } else { snap.my_board.clone() };
+        if board.is_empty() {
+            return;
+        }
+        let (win, hp_loss) = advisor::evaluate_board(&inp, &board, tier, &pool, ctx.fx, 200);
+        let plan = rec.best.steps.iter().map(step_text).collect::<Vec<_>>().join(", ");
+        self.debrief.push(DebriefTurn {
+            turn: snap.turn,
+            plan: if plan.is_empty() { "garder le board".into() } else { plan },
+            plan_win: rec.best.win,
+            actual_win: win,
+            plan_hp_loss: rec.best.hp_loss,
+            actual_hp_loss: hp_loss,
+        });
+        let followed = self.debrief.iter().filter(|d| (d.plan_win - d.actual_win).abs() < 0.03).count();
+        let mut gaps: Vec<&DebriefTurn> = self.debrief.iter().filter(|d| d.plan_win - d.actual_win >= 0.05).collect();
+        gaps.sort_by(|a, b| (b.plan_win - b.actual_win).total_cmp(&(a.plan_win - a.actual_win)));
+        let text = match gaps.first() {
+            None => format!("Tes choix valent ceux du conseiller sur les {} tours analysés.", self.debrief.len()),
+            Some(d) => format!(
+                "Plus gros écart au tour {} : le conseil ({}) donnait {} % de victoire, ton board {} %.",
+                d.turn,
+                d.plan,
+                (d.plan_win * 100.0).round(),
+                (d.actual_win * 100.0).round()
+            ),
+        };
+        ctx.advise(
+            NAME,
+            "debrief",
+            "Débrief".into(),
+            text,
+            "info",
+            json!({ "kind": "debrief", "turns": self.debrief, "followed": followed, "total": self.debrief.len() }),
+        );
+    }
+}
+
 impl Plugin for Tavern {
     fn name(&self) -> &'static str {
         NAME
@@ -238,13 +300,17 @@ impl Plugin for Tavern {
                 self.seq += 1; // un calcul de la partie précédente ne s'affichera pas
                 self.pool = None;
                 self.last_key.clear();
+                self.last = None;
+                self.debrief.clear();
                 ctx.clear(NAME, "plan");
                 ctx.clear(NAME, "odds");
+                ctx.clear(NAME, "debrief");
             }
-            BgEvent::CombatStart(_) => {
+            BgEvent::CombatStart(snap) => {
                 // La taverne est fermée : on fige le plan (il reste visible pour le debrief).
                 self.seq += 1;
                 ctx.clear(NAME, "odds");
+                self.debrief_turn(snap, ctx);
             }
             BgEvent::ShopStart { .. } | BgEvent::TavernChanged if ctx.live && ctx.tracker.phase == "shop" => {
                 let st = ctx.tracker.state(ctx.game);
@@ -272,6 +338,7 @@ impl Plugin for Tavern {
                     opponents,
                     lobby: ctx.tracker.lobby_races(),
                     spells: tav.spell_offers.clone(),
+                    deity: st.deity.clone(),
                 };
                 ctx.advise(NAME, "lobby", "Le lobby".into(), String::new(), "info", json!({ "kind": "lobby", "turn": st.turn, "players": intel }));
                 let k = key(&input);
@@ -306,6 +373,7 @@ impl Plugin for Tavern {
             }
             match done.rec {
                 Some(rec) => {
+                    self.last = Some((done.input, rec.clone()));
                     let level = if rec.best.lethal > 0.05 { "danger" } else { "good" };
                     ctx.advise(NAME, "plan", format!("Plan du tour {}", rec.turn), describe(&rec), level, json!({ "kind": "plan", "rec": rec }));
                 }

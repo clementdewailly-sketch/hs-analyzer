@@ -20,6 +20,14 @@ fn main() {
         eng.idle(true);
         if game != want_game + 1 { continue; }
         let p = eng.payload();
+        // Chaque tour de recrutement attend son plan, comme en vrai partie (pour le débrief)
+        if let Some(t) = p.state.as_ref().filter(|s| s.phase == "shop" && s.turn < turn && s.tavern.as_ref().is_some_and(|t| t.offers.len() >= 3)).map(|s| s.turn) {
+            for _ in 0..300 {
+                eng.poll();
+                if eng.payload().advice.iter().any(|a| a.key == "plan" && a.data["rec"]["turn"] == t) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         let ready = p.state.as_ref().is_some_and(|s| s.phase == "shop" && s.turn == turn && s.tavern.as_ref().is_some_and(|t| t.offers.len() >= 3));
         if ready {
             for _ in 0..300 { eng.poll(); if eng.payload().advice.iter().any(|a| a.key == "plan") { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }

@@ -120,6 +120,10 @@ pub enum Fx {
     RuthlessOverseer,
     CatacombCrasher,
     SaroniteColossus,
+    VindictivePreacher,
+    HammerAce,
+    DefenseMechanism,
+    PrototypeDesigner,
 }
 
 use Fx::*;
@@ -147,6 +151,10 @@ const TABLE: &[(&str, Fx)] = &[
     ("BG37_510", RuthlessOverseer),
     ("BG30_129", CatacombCrasher),
     ("BG37_039", SaroniteColossus),
+    ("BG37_054", VindictivePreacher),
+    ("BG37_019", HammerAce),
+    ("BG37_182", DefenseMechanism),
+    ("BG37_018", PrototypeDesigner),
     ("BG29_611", CordPuller),
     ("BG29_888", GlimGuardian),
     ("BG31_803", BuzzingVermin),
@@ -858,6 +866,70 @@ pub fn start_of_combat(c: &mut Combat, first: usize) {
             }
         }
     }
+    minions_when_space(c);
+}
+
+/// Donne des stats à la Divinité : à son sceau tant qu'elle dort, à elle-même une fois réveillée.
+pub fn buff_deity(c: &mut Combat, side: usize, atk: i32, hp: i32) {
+    if c.sides[side].deity_awake {
+        let id = c.boards[side].iter().find(|m| super::engine::is_deity(&m.card_id) && m.alive()).map(|m| m.uid);
+        if let Some(id) = id {
+            c.buff(side, id, atk, hp);
+        }
+    } else if let Some(d) = c.sides[side].deity.as_mut() {
+        d.atk += atk;
+        d.hp += hp;
+    }
+}
+
+/// Conceptrice de prototypes : un automate ancestral dès qu'il y a de la place (une fois par combat).
+pub fn minions_when_space(c: &mut Combat) {
+    for side in 0..2 {
+        if c.boards[side].is_empty() {
+            continue;
+        }
+        let designers: Vec<(u32, bool)> = c.boards[side].iter().filter(|m| m.fx == PrototypeDesigner && m.uses == 0 && m.alive()).map(|m| (m.uid, m.golden)).collect();
+        for (uid, golden) in designers {
+            if c.boards[side].len() >= super::engine::MAX_BOARD {
+                break;
+            }
+            if let Some(x) = c.get_mut(side, uid) {
+                x.uses = 1;
+            }
+            let bot = c.fx.make(if golden { "BG_TTN_401_G" } else { "BG_TTN_401" });
+            let pos = pos_right_of(c, side, uid);
+            c.summon(side, bot, pos);
+        }
+    }
+}
+
+/// Un allié a perdu son Bouclier divin.
+pub fn on_shield_lost(c: &mut Combat, side: usize) {
+    for (uid, fx) in snapshot(c, side) {
+        let Some(f) = c.get(side, uid).cloned() else { continue };
+        if fx == HammerAce && f.uses == 0 && f.alive() {
+            if let Some(x) = c.get_mut(side, uid) {
+                x.uses = 1;
+            }
+            buff_all(c, side, |_| true, v(&f, 0, 2), v(&f, 1, 2));
+        }
+    }
+}
+
+/// Un serviteur est attaqué.
+pub fn on_attacked(c: &mut Combat, side: usize, uid: u32) {
+    let Some(m) = c.get(side, uid).cloned() else { return };
+    if m.fx == DefenseMechanism {
+        let mut others: Vec<u32> = c.boards[side].iter().filter(|x| x.uid != uid && x.alive() && !x.divine_shield).map(|x| x.uid).collect();
+        for _ in 0..m.g() {
+            if others.is_empty() {
+                break;
+            }
+            let i = rand::Rng::gen_range(&mut *c.rng, 0..others.len());
+            let t = others.swap_remove(i);
+            c.give_divine_shield(side, t);
+        }
+    }
 }
 
 // =============================================================================
@@ -1068,6 +1140,7 @@ pub fn on_friendly_death(c: &mut Combat, side: usize, dead: &Minion) {
             RelentlessDeflector => v(&f, 0, 3),
             EternalTycoon => v(&f, 0, 5),
             RuthlessOverseer => v(&f, 0, 3),
+            VindictivePreacher => v(&f, 0, 3),
             // Mission : « Encore {0} » morts alliées, une seule fois
             CryptStalker if f.uses == 0 => v(&f, 0, 4),
             _ => continue,
@@ -1086,6 +1159,7 @@ pub fn on_friendly_death(c: &mut Combat, side: usize, dead: &Minion) {
                     c.damage(Some((side, uid)), 1 - side, t, f.atk);
                 }
             }
+            VindictivePreacher => buff_deity(c, side, v(&f, 1, 2) * f.g(), v(&f, 2, 2) * f.g()),
             CryptStalker => {
                 let a = v(&f, 1, 1);
                 c.sides[side].undead_atk += a;
@@ -1372,7 +1446,10 @@ pub fn on_summon(c: &mut Combat, side: usize, s: u32) {
                 c.give_divine_shield(side, uid);
             }
             CorruptedTormentor if new.is_race("ABERRATION") => c.buff(side, s, v(&f, 0, 1), 0),
-            EmergingEyestalk if new.is_race("ABERRATION") => c.buff(side, uid, v(&f, 0, 1), v(&f, 1, 1)),
+            EmergingEyestalk if new.is_race("ABERRATION") && !super::engine::is_deity(&new.card_id) => {
+                c.buff(side, uid, v(&f, 0, 1), v(&f, 1, 1));
+                buff_deity(c, side, v(&f, 0, 1), v(&f, 1, 1));
+            }
             StalwartKodo if f.uses > 0 => {
                 let k = if f.golden { 3 } else { 2 };
                 c.buff(side, s, f.atk * k, f.hp * k);

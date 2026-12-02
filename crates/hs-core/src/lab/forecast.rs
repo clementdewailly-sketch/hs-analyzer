@@ -27,11 +27,29 @@ pub struct Forecast {
     /// Parties jouées par le labo
     pub games: u64,
     cells: Vec<Cell>,
+    /// Duo : places d'équipe (1 à 4), « top 4 » compte alors les deux premières places, et les
+    /// PV (partagés, ~60 au départ) comptent pour moitié
+    #[serde(default)]
+    pub duo: bool,
 }
 
 impl Default for Forecast {
     fn default() -> Self {
-        Forecast { games: 0, cells: vec![Cell::default(); ROUNDS * STRENGTH * HP] }
+        Forecast { games: 0, cells: vec![Cell::default(); ROUNDS * STRENGTH * HP], duo: false }
+    }
+}
+
+impl Forecast {
+    pub fn duo() -> Self {
+        Forecast { duo: true, ..Default::default() }
+    }
+
+    fn hp(&self, hp: i32) -> i32 {
+        if self.duo {
+            hp / 2
+        } else {
+            hp
+        }
     }
 }
 
@@ -80,10 +98,12 @@ impl Forecast {
         if self.cells.len() != ROUNDS * STRENGTH * HP {
             self.cells = vec![Cell::default(); ROUNDS * STRENGTH * HP];
         }
-        let c = &mut self.cells[index(round, strength, hp)];
+        let top = if self.duo { 2 } else { 4 };
+        let i = index(round, strength, self.hp(hp));
+        let c = &mut self.cells[i];
         c.n += 1;
         c.place += placement as u64;
-        c.top4 += u32::from(placement <= 4);
+        c.top4 += u32::from(placement <= top);
     }
 
     /// Place moyenne et chance de top 4 dans une situation, en élargissant aux forces voisines
@@ -94,7 +114,7 @@ impl Forecast {
         }
         let r = (round.clamp(1, ROUNDS as i64) - 1) as usize;
         let s = ((strength * STRENGTH as f64) as usize).min(STRENGTH - 1);
-        let h = hp_bucket(hp);
+        let h = hp_bucket(self.hp(hp));
         for spread in 0..3usize {
             let mut acc = Cell::default();
             for ss in s.saturating_sub(spread)..=(s + spread).min(STRENGTH - 1) {
@@ -112,21 +132,30 @@ impl Forecast {
 }
 
 static FORECAST: RwLock<Option<Forecast>> = RwLock::new(None);
+static FORECAST_DUO: RwLock<Option<Forecast>> = RwLock::new(None);
+
+fn slot(duo: bool) -> &'static RwLock<Option<Forecast>> {
+    if duo {
+        &FORECAST_DUO
+    } else {
+        &FORECAST
+    }
+}
 
 pub fn set(f: Forecast) {
-    if let Ok(mut w) = FORECAST.write() {
+    if let Ok(mut w) = slot(f.duo).write() {
         *w = Some(f);
     }
 }
 
-pub fn get() -> Option<Forecast> {
-    FORECAST.read().ok()?.clone()
+pub fn get(duo: bool) -> Option<Forecast> {
+    slot(duo).read().ok()?.clone()
 }
 
-/// Place prévue pour un joueur à ce tour : (place moyenne, chance de top 4, force, joueurs
-/// comparables, parties du labo).
-pub fn predict(round: i64, avg: f64, hp: i32) -> Option<(f64, f64, f64, u32, u64)> {
-    let r = FORECAST.read().ok()?;
+/// Place prévue pour un joueur à ce tour : (place moyenne, chance de top 4 — top 2 en Duo —,
+/// force, joueurs comparables, parties du labo).
+pub fn predict(round: i64, avg: f64, hp: i32, duo: bool) -> Option<(f64, f64, f64, u32, u64)> {
+    let r = slot(duo).read().ok()?;
     let f = r.as_ref()?;
     let st = strength(round, avg);
     f.lookup(round, st, hp).map(|(p, t, n)| (p, t, st, n, f.games))

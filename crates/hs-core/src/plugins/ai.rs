@@ -218,18 +218,24 @@ impl Plugin for Ai {
 
 /// Place prévue par le labo pour mon board de ce tour (parties solo).
 fn forecast(snap: &CombatSnapshot, ctx: &mut Ctx) {
-    if snap.duo.is_some() || snap.my_board.is_empty() {
+    if snap.my_board.is_empty() {
         return;
     }
+    let duo = snap.duo.is_some();
     let avg = projection::avg_stats(&snap.my_board);
     let hp = snap.me.as_ref().map_or(30, |h| h.hp as i32);
-    let Some((place, top4, strength, n, games)) = crate::lab::forecast::predict(snap.turn, avg, hp) else { return };
+    let Some((place, top4, strength, n, games)) = crate::lab::forecast::predict(snap.turn, avg, hp, duo) else { return };
+    let text = if duo {
+        format!("Les équipes dans votre situation au labo finissent en moyenne {place:.1}e sur 4 (top 2 : {:.0} %).", top4 * 100.0)
+    } else {
+        format!("Les joueurs dans ta situation au labo finissent en moyenne {place:.1}e (top 4 : {:.0} %).", top4 * 100.0)
+    };
     ctx.advise(
         "lab",
         "forecast",
         "Place prévue".into(),
-        format!("Les joueurs dans ta situation au labo finissent en moyenne {place:.1}e (top 4 : {:.0} %).", top4 * 100.0),
+        text,
         "info",
-        json!({ "kind": "forecast", "turn": snap.turn, "place": place, "top4": top4, "strength": strength, "n": n, "games": games }),
+        json!({ "kind": "forecast", "turn": snap.turn, "place": place, "top4": top4, "strength": strength, "n": n, "games": games, "duo": duo }),
     );
 }

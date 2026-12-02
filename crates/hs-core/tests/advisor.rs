@@ -53,6 +53,7 @@ fn input(board: Vec<MinionView>, offers: Vec<MinionView>, gold: i64, opp: Vec<Op
         lobby: 0,
         taken: HashMap::new(),
         spells: Vec::new(),
+        deity: None,
     }
 }
 
@@ -149,6 +150,7 @@ fn projects_known_boards_into_three_scenarios() {
         gem_bonus: (0, 0),
         tier: 3,
         triples: 0,
+        deity: None,
     };
     let seen = projection::project(&kb, &Now { turn: 4, tier: 3, triples: 0, streak: 0 }, &odds, &pool, &fx, 1);
     assert_eq!(seen.len(), 1);

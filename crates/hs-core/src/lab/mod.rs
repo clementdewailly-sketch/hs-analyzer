@@ -21,9 +21,11 @@ use rand::{Rng, SeedableRng};
 use serde::Serialize;
 
 use crate::bg::pool::{Odds, Pool, SHOP_SIZE};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
+use crate::bg::advisor::{self, Opponent, RecruitInput};
 use crate::bg::cardtext::TextFx;
+use crate::bg::MinionView;
 use crate::bg::tavernfx::{ShopBoost, Stat, Table};
 use crate::sim::{simulate, Effects, Minion, Side};
 
@@ -200,11 +202,19 @@ pub struct Arena<'a> {
     pub from_text: Cell<f64>,
     /// Pouvoirs héroïques mesurés dans les vraies parties (donnés au hasard aux bots)
     pub powers: Vec<(String, &'static str)>,
+    /// Sorts de la taverne (id, niveau) que les bots peuvent acheter ; leur coût ≈ leur niveau
+    pub spells: Vec<(String, i32)>,
+    /// Joueur qui suit le conseiller de l'app (pour mesurer ce que valent ses conseils)
+    pub guided: Option<usize>,
+    /// Boards des autres joueurs au début du tour (ce que le conseiller voit)
+    boards: RefCell<Vec<(usize, Side)>>,
+    /// Parties en Duo : 4 équipes de deux, PV partagés, combats en relais
+    pub duo: bool,
 }
 
 impl<'a> Arena<'a> {
     pub fn new(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Self {
-        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new() }
+        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new(), spells: Vec::new(), guided: None, boards: RefCell::new(Vec::new()), duo: false }
     }
 
     /// Les bots appliquent ce que chaque carte fait vraiment (mesuré dans le Power.log).
@@ -230,6 +240,13 @@ impl<'a> Arena<'a> {
     pub fn with_text(mut self, text: HashMap<String, TextFx>, factor: f64) -> Self {
         self.text = text;
         self.text_factor = factor;
+        self
+    }
+
+    /// Les bots achètent aussi des sorts de la taverne (ceux dont on connaît l'effet).
+    pub fn with_spells(mut self, spells: Vec<(String, i32)>, text: HashMap<String, TextFx>) -> Self {
+        self.text.extend(text);
+        self.spells = spells.into_iter().filter(|(id, _)| self.text.get(id).is_some_and(|f| f.kind == "POWER" && (f.atk + f.hp > 0 || f.summons > 0.0 || f.gold > 0)) || self.effect(id, "POWER").is_some()).collect();
         self
     }
 
@@ -377,38 +394,65 @@ impl<'a> Arena<'a> {
                 }
             })
             .collect();
+        // Équipes : un joueur seul, ou deux coéquipiers en Duo (PV partagés, ~60 au départ)
+        let teams: Vec<Vec<usize>> = if self.duo { (0..bots.len() / 2).map(|t| vec![2 * t, 2 * t + 1]).collect() } else { (0..bots.len()).map(|p| vec![p]).collect() };
+        if self.duo {
+            for t in &teams {
+                let hp = 48 + rng.gen_range(0..=12);
+                for &p in t {
+                    bots[p].hp = hp;
+                }
+            }
+        }
+        let team_of = |pid: usize| if self.duo { pid / 2 } else { pid };
         let mut records: Vec<Record> = Vec::new();
         let mut ghost: Option<Bot> = None;
         let mut round = 0;
-        while bots.iter().filter(|b| b.alive).count() > 1 && round < MAX_ROUNDS {
+        let alive_teams = |bots: &[Bot]| teams.iter().filter(|t| bots[t[0]].alive).count();
+        while alive_teams(&bots) > 1 && round < MAX_ROUNDS {
             round += 1;
             self.round.set(round);
+            if self.guided.is_some() {
+                *self.boards.borrow_mut() = bots.iter().filter(|b| b.alive && !b.board.is_empty()).map(|b| (b.pid, Side { board: b.board.clone(), tier: b.tier, hero_hp: b.hp.max(1), turn: round as i32, ..Default::default() })).collect();
+            }
             for b in bots.iter_mut().filter(|b| b.alive) {
                 self.recruit(b, round, lobby, &mut taken, &mut rng);
             }
-            // Appariements : on évite de retomber sur le dernier adversaire.
-            let mut alive: Vec<usize> = bots.iter().filter(|b| b.alive).map(|b| b.pid).collect();
+            // Appariements (par équipe) : on évite de retomber sur le dernier adversaire.
+            let mut alive: Vec<usize> = (0..teams.len()).filter(|t| bots[teams[*t][0]].alive).collect();
             alive.shuffle(&mut rng);
             let mut pairs: Vec<(usize, Option<usize>)> = Vec::new();
             while let Some(a) = alive.pop() {
-                let pick = alive.iter().position(|o| bots[a].last_opp != Some(*o)).or(if alive.is_empty() { None } else { Some(0) });
+                let last = bots[teams[a][0]].last_opp.map(team_of);
+                let pick = alive.iter().position(|o| last != Some(*o)).or(if alive.is_empty() { None } else { Some(0) });
                 match pick {
                     Some(i) => pairs.push((a, Some(alive.remove(i)))),
                     None => pairs.push((a, None)),
                 }
             }
-            let n_alive = bots.iter().filter(|b| b.alive).count();
+            let n_alive = alive_teams(&bots);
+            let cap = if self.duo { if round < 10 { 15 } else { 0 } } else { damage_cap(round) };
             for (a, b) in pairs {
-                let side = |x: &Bot| Side { board: x.board.clone(), tier: x.tier, hero_hp: x.hp.max(1), turn: round as i32, ..Default::default() };
-                let sa = side(&bots[a]);
+                let one = |x: &Bot| Side { board: x.board.clone(), tier: x.tier, hero_hp: x.hp.max(1), turn: round as i32, ..Default::default() };
+                // En Duo, un coéquipier (au hasard) ouvre le combat, l'autre prend le relais
+                let side = |t: &[usize], rng: &mut SmallRng| {
+                    let mut m = t.to_vec();
+                    m.shuffle(rng);
+                    let mut s = one(&bots[m[0]]);
+                    if let Some(&r) = m.get(1) {
+                        s.relay = Some(Box::new(one(&bots[r])));
+                    }
+                    s
+                };
+                let sa = side(&teams[a], &mut rng);
                 let sb = match b {
-                    Some(b) => side(&bots[b]),
+                    Some(b) => side(&teams[b], &mut rng),
                     None => match &ghost {
-                        Some(g) => side(g),
+                        Some(g) => one(g),
                         None => Side { tier: 1, hero_hp: 1, ..Default::default() },
                     },
                 };
-                let r = simulate(&sa, &sb, self.fx, 1, damage_cap(round), Some(rng.gen()));
+                let r = simulate(&sa, &sb, self.fx, 1, cap, Some(rng.gen()));
                 let (res_a, dmg_a, dmg_b) = if r.win > 0.5 {
                     (1.0, 0, r.avg_damage_dealt.round() as i32)
                 } else if r.loss > 0.5 {
@@ -442,45 +486,56 @@ impl<'a> Arena<'a> {
                         board: me.board.clone(),
                     });
                 };
-                push(&bots[a], b, res_a, dmg_a);
+                let opp_b = b.map(|b| teams[b][0]);
+                for &p in &teams[a] {
+                    push(&bots[p], opp_b, res_a, dmg_a);
+                }
                 if let Some(b) = b {
-                    push(&bots[b], Some(a), 1.0 - res_a, dmg_b);
+                    for &p in &teams[b] {
+                        push(&bots[p], Some(teams[a][0]), 1.0 - res_a, dmg_b);
+                    }
                 }
                 let hit = |x: &mut Bot, d: i32, res: f64, opp: Option<usize>| {
                     x.hp -= d;
                     x.streak = if res < 0.5 { x.streak.min(0) - 1 } else { x.streak.max(0) + 1 };
                     x.last_opp = opp;
                 };
-                hit(&mut bots[a], dmg_a, res_a, b);
+                for &p in &teams[a] {
+                    hit(&mut bots[p], dmg_a, res_a, opp_b);
+                }
                 if let Some(b) = b {
-                    hit(&mut bots[b], dmg_b, 1.0 - res_a, Some(a));
+                    for &p in &teams[b] {
+                        hit(&mut bots[p], dmg_b, 1.0 - res_a, Some(teams[a][0]));
+                    }
                 }
             }
             // Éliminations : les PV les plus bas finissent derniers.
-            let mut dead: Vec<usize> = bots.iter().filter(|b| b.alive && b.hp <= 0).map(|b| b.pid).collect();
-            dead.sort_by_key(|p| bots[*p].hp);
-            let mut place = bots.iter().filter(|b| b.alive).count();
-            for p in dead {
-                bots[p].alive = false;
-                bots[p].placement = place;
-                place -= 1;
-                for m in std::mem::take(&mut bots[p].board) {
-                    give_back(&mut taken, self.pool, &m);
+            let mut dead: Vec<usize> = (0..teams.len()).filter(|t| bots[teams[*t][0]].alive && bots[teams[*t][0]].hp <= 0).collect();
+            dead.sort_by_key(|t| bots[teams[*t][0]].hp);
+            let mut place = alive_teams(&bots);
+            for t in dead {
+                for &p in &teams[t] {
+                    bots[p].alive = false;
+                    bots[p].placement = place;
+                    for m in std::mem::take(&mut bots[p].board) {
+                        give_back(&mut taken, self.pool, &m);
+                    }
                 }
+                place -= 1;
+                let p = teams[t][0];
                 ghost = Some(bots[p].clone());
                 if let Some(g) = ghost.as_mut() {
                     g.board = records.iter().rev().find(|r| r.pid == p).map(|r| r.board.clone()).unwrap_or_default();
                 }
             }
         }
-        for b in bots.iter_mut().filter(|b| b.alive) {
-            b.placement = 1;
-        }
-        // Plusieurs survivants au bout des tours maximum : classés par PV.
-        let mut survivors: Vec<usize> = bots.iter().filter(|b| b.alive).map(|b| b.pid).collect();
-        survivors.sort_by_key(|p| -bots[*p].hp);
-        for (i, p) in survivors.into_iter().enumerate() {
-            bots[p].placement = i + 1;
+        // Survivants au bout des tours maximum : classés par PV.
+        let mut survivors: Vec<usize> = (0..teams.len()).filter(|t| bots[teams[*t][0]].alive).collect();
+        survivors.sort_by_key(|t| -bots[teams[*t][0]].hp);
+        for (i, t) in survivors.into_iter().enumerate() {
+            for &p in &teams[t] {
+                bots[p].placement = i + 1;
+            }
         }
         for r in records.iter_mut() {
             r.placement = bots[r.pid].placement;
@@ -498,9 +553,20 @@ impl<'a> Arena<'a> {
         let gold0 = gold;
         let mut spent = 0;
         b.up_cost = (b.up_cost - 1).max(0);
+        if self.guided == Some(b.pid) {
+            self.shop_advised(b, round, lobby, taken, rng, &mut gold, &mut spent);
+        } else {
+            self.shop_heuristic(b, round, lobby, taken, rng, &mut gold, &mut spent);
+        }
+        self.after_shop(b, round, rng, gold, gold0, spent);
+    }
+
+    /// Les achats d'un bot ordinaire : courbe de niveaux de son style, meilleure offre, relances.
+    #[allow(clippy::too_many_arguments)]
+    fn shop_heuristic(&self, b: &mut Bot, round: usize, lobby: u16, taken: &mut HashMap<String, u32>, rng: &mut SmallRng, gold: &mut i32, spent: &mut i32) {
         // Monter quand c'est prévu (ou gratuit)
-        while b.tier < 6 && (round >= b.curve[(b.tier + 1) as usize] || b.up_cost == 0) && gold >= b.up_cost {
-            gold -= b.up_cost;
+        while b.tier < 6 && (round >= b.curve[(b.tier + 1) as usize] || b.up_cost == 0) && *gold >= b.up_cost {
+            *gold -= b.up_cost;
             b.tier += 1;
             b.up_cost = if b.tier < 6 { UP_COST[(b.tier + 1) as usize] } else { 99 };
         }
@@ -513,21 +579,21 @@ impl<'a> Arena<'a> {
             let full = b.board.len() >= 7;
             if let Some((i, v)) = best {
                 let better = !full || worst.is_some_and(|(_, w)| v > w + 3.0);
-                if gold >= 3 && better {
+                if *gold >= 3 && better {
                     if full {
                         if let Some((wi, _)) = worst {
                             let m = b.board.remove(wi);
                             give_back(taken, self.pool, &m);
-                            gold += 1;
+                            *gold += 1;
                         }
                     }
-                    gold -= 3;
-                    spent += 3;
+                    *gold -= 3;
+                    *spent += 3;
                     let m = shop.remove(i);
                     *taken.entry(m.card_id.to_string()).or_insert(0) += 1;
                     let id = m.card_id.to_string();
                     b.board.push(m);
-                    self.on_play(b, &id, round, &mut gold, rng);
+                    self.on_play(b, &id, round, gold, rng);
                     self.check_triple(b, lobby, taken, rng);
                     continue;
                 }
@@ -535,9 +601,9 @@ impl<'a> Arena<'a> {
             // Relancer si la boutique est faible et qu'il reste de quoi acheter derrière
             let want = 6.0 + 4.0 * b.tier as f64;
             let weak = best.is_none_or(|(_, v)| v < want || (full && worst.is_some_and(|(_, w)| v <= w + 3.0)));
-            if weak && gold >= 4 && rerolls < (2.0 + 6.0 * style.reroll) as i32 && rng.gen::<f64>() < 0.4 + 0.6 * style.reroll {
-                gold -= 1;
-                spent += 1;
+            if weak && *gold >= 4 && rerolls < (2.0 + 6.0 * style.reroll) as i32 && rng.gen::<f64>() < 0.4 + 0.6 * style.reroll {
+                *gold -= 1;
+                *spent += 1;
                 rerolls += 1;
                 shop = self.shop(b.tier, lobby, taken, rng);
                 continue;
@@ -545,10 +611,80 @@ impl<'a> Arena<'a> {
             break;
         }
         // L'or restant sert à monter de niveau
-        if b.tier < 6 && gold >= b.up_cost && round + 1 >= b.curve[(b.tier + 1) as usize] {
+        if b.tier < 6 && *gold >= b.up_cost && round + 1 >= b.curve[(b.tier + 1) as usize] {
             b.tier += 1;
             b.up_cost = if b.tier < 6 { UP_COST[(b.tier + 1) as usize] } else { 99 };
         }
+    }
+
+    /// Les achats du joueur guidé : il suit le meilleur plan du conseiller, puis relance s'il lui reste de l'or.
+    #[allow(clippy::too_many_arguments)]
+    fn shop_advised(&self, b: &mut Bot, round: usize, lobby: u16, taken: &mut HashMap<String, u32>, rng: &mut SmallRng, gold: &mut i32, spent: &mut i32) {
+        let opponents: Vec<Opponent> = self.boards.borrow().iter().filter(|(p, _)| *p != b.pid).map(|(p, s)| Opponent { name: format!("bot {p}"), weight: 1.0, side: s.clone() }).collect();
+        let mut shop = self.shop(b.tier, lobby, taken, rng);
+        for _ in 0..4 {
+            let inp = RecruitInput {
+                turn: round as i64,
+                gold: *gold as i64,
+                tier: b.tier,
+                upgrade_cost: if b.tier < 6 { b.up_cost.max(1) as i64 } else { 0 },
+                reroll_cost: 1,
+                hp: b.hp as i64,
+                board: b.board.iter().map(MinionView::from_sim).collect(),
+                hand: Vec::new(),
+                offers: shop.iter().map(MinionView::from_sim).collect(),
+                gem_bonus: (0, 0),
+                hero_power: String::new(),
+                hp_sdn: [0; 4],
+                opponents: opponents.clone(),
+                lobby,
+                taken: taken.clone(),
+                spells: Vec::new(),
+                deity: None,
+            };
+            let rec = advisor::advise(&inp, self.pool, self.fx);
+            for st in &rec.best.steps {
+                match st.kind {
+                    "sell" => {
+                        if let Some(i) = b.board.iter().position(|m| *m.card_id == *st.card_id) {
+                            let m = b.board.remove(i);
+                            give_back(taken, self.pool, &m);
+                            *gold += 1;
+                        }
+                    }
+                    "upgrade" if b.tier < 6 && *gold >= b.up_cost => {
+                        *gold -= b.up_cost;
+                        *spent += b.up_cost;
+                        b.tier += 1;
+                        b.up_cost = if b.tier < 6 { UP_COST[(b.tier + 1) as usize] } else { 99 };
+                    }
+                    "buy" if *gold >= 3 && b.board.len() < 7 => {
+                        if let Some(i) = shop.iter().position(|m| *m.card_id == *st.card_id) {
+                            *gold -= 3;
+                            *spent += 3;
+                            let m = shop.remove(i);
+                            *taken.entry(m.card_id.to_string()).or_insert(0) += 1;
+                            let id = m.card_id.to_string();
+                            b.board.push(m);
+                            self.on_play(b, &id, round, gold, rng);
+                            self.check_triple(b, lobby, taken, rng);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // De l'or qui dort : une relance, puis un nouveau conseil sur la nouvelle boutique
+            if *gold < 4 {
+                break;
+            }
+            *gold -= 1;
+            *spent += 1;
+            shop = self.shop(b.tier, lobby, taken, rng);
+        }
+    }
+
+    /// Ce que tout joueur fait après ses achats : type principal, sort, pouvoir héroïque, fin de tour.
+    fn after_shop(&self, b: &mut Bot, round: usize, rng: &mut SmallRng, mut gold: i32, gold0: i32, mut spent: i32) {
         // Type principal : le plus présent à partir du tour 4
         if round >= 4 {
             let mut counts = [0usize; 11];
@@ -563,6 +699,15 @@ impl<'a> Arena<'a> {
                 if *n >= 2 {
                     b.focus = 1 << i;
                 }
+            }
+        }
+        // Un sort de la taverne (un par boutique) s'il reste de quoi le payer
+        let offer = self.spells.iter().filter(|(_, t)| *t <= b.tier).collect::<Vec<_>>();
+        if let Some((id, tier)) = offer.choose(rng).map(|(i, t)| (i.clone(), *t)) {
+            if gold >= tier && !b.board.is_empty() && rng.gen::<f64>() < 0.6 {
+                gold -= tier;
+                spent += tier;
+                self.on_play(b, &id, round, &mut gold, rng);
             }
         }
         // Pouvoir héroïque activable : une pièce s'il en reste
@@ -669,12 +814,38 @@ impl<'a> Arena<'a> {
 impl Arena<'_> {
     /// Une partie de plus pour la place prévue : chaque joueur, à chaque tour, avec la force de
     /// son board et ses PV, et la place où il a fini.
-    pub fn feed(&self, f: &mut forecast::Forecast, game: u64) {
+    /// Renvoie les stats moyennes par serviteur des boards de la partie, par tour (pour le recalage).
+    pub fn feed(&self, f: &mut forecast::Forecast, game: u64) -> Vec<(usize, f64)> {
         let g = crate::bg::projection::growth();
-        for r in self.play(game).records.iter().filter(|r| r.size > 0) {
+        let log = self.play(game);
+        for r in log.records.iter().filter(|r| r.size > 0) {
             f.add(r.round as i64, forecast::strength_with(&g, r.round as i64, r.avg), r.hp, r.placement);
         }
         f.games += 1;
+        log.records.iter().filter(|r| r.size > 0).map(|r| (r.round, r.avg)).collect()
+    }
+
+    /// Recale le budget de stats sur les vrais boards observés (médiane par tour) : petit pas,
+    /// seulement pour les tours avec assez de vrais boards. Renvoie l'écart moyen corrigé.
+    pub fn recalibrate(cfg: &mut Config, lab: &[(usize, f64)], real: &crate::bg::projection::Growth, min_real: usize) -> Option<f64> {
+        let mut gaps = Vec::new();
+        for (round, real_avg) in real.avg.iter().enumerate().skip(1) {
+            if real_avg.len() < min_real || round >= cfg.scaling.len() {
+                continue;
+            }
+            let mut l: Vec<f64> = lab.iter().filter(|(r, _)| *r == round).map(|(_, a)| *a).collect();
+            if l.len() < 30 {
+                continue;
+            }
+            let mut r: Vec<f64> = real_avg.iter().map(|x| *x as f64).collect();
+            l.sort_by(f64::total_cmp);
+            r.sort_by(f64::total_cmp);
+            let ratio = (r[r.len() / 2] / l[l.len() / 2].max(0.5)).clamp(0.5, 2.0);
+            gaps.push(ratio.ln().abs());
+            // Le budget de ce tour bouge d'un petit pas vers ce qui manque (ou ce qui déborde)
+            cfg.scaling[round] = (cfg.scaling[round] * ratio.powf(0.3).clamp(0.85, 1.2)).max(0.0);
+        }
+        (!gaps.is_empty()).then(|| (gaps.iter().sum::<f64>() / gaps.len() as f64).exp())
     }
 
     /// Le labo tel qu'il est calé dans le dépôt (tools/lab/config.json).

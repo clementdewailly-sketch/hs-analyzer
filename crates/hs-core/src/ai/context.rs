@@ -74,6 +74,9 @@ pub fn game_context(p: &Payload) -> String {
         let power = s.hero_power.as_ref().map_or(String::new(), |p| format!(", pouvoir : {}", p.name));
         out.push(format!("Ton héros : {}{power}.", h.name));
     }
+    if let Some(d) = &s.deity {
+        out.push(format!("Ta Divinité : {} (elle se réveille en combat après 4 Aberrations alliées mortes).", d.label()));
+    }
     if let Some(hc) = &s.hero_choice {
         let stats = find(p, "ai", "heroes").and_then(|d| d["stats"].as_array().cloned()).unwrap_or_default();
         let opts: Vec<String> = hc

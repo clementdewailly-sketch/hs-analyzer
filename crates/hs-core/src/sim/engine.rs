@@ -123,6 +123,41 @@ pub struct Side {
     pub turn: i32,
     /// Duo : le coéquipier qui prend le relais quand cette bande est détruite
     pub relay: Option<Box<Side>>,
+    /// Divinité de la saison (sceau « Divinité secrète ») : se réveille en combat
+    pub deity: Option<Deity>,
+}
+
+/// La Divinité d'un joueur : la carte qu'elle réveille et ses stats (améliorées pendant la partie).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Deity {
+    pub card_id: String,
+    pub atk: i32,
+    pub hp: i32,
+}
+
+impl Deity {
+    pub fn name(&self) -> &'static str {
+        match self.card_id.get(..9) {
+            Some("BGFYM_000") => "C'Thun",
+            Some("BGFYM_009") => "N'Zoth",
+            Some("BGFYM_011") => "Y'Shaarj",
+            _ => "ta Divinité",
+        }
+    }
+
+    /// « N'Zoth 12/8 »
+    pub fn label(&self) -> String {
+        format!("{} {}/{}", self.name(), self.atk, self.hp)
+    }
+}
+
+/// Aberrations alliées mortes avant que la Divinité se réveille (texte du sceau)
+pub const DEITY_WAKE: i32 = 4;
+const ABERRATION_BIT: u16 = 1 << 10;
+
+/// C'Thun, N'Zoth, Y'Shaarj (et leurs versions dorées)
+pub fn is_deity(card_id: &str) -> bool {
+    ["BGFYM_000", "BGFYM_009", "BGFYM_011"].iter().any(|d| card_id.starts_with(d))
 }
 
 /// État propre à un camp pendant un combat.
@@ -145,6 +180,14 @@ pub struct SideState {
     pub turn: i32,
     /// Effet « quand vous avez de la place » déjà utilisé
     pub space_done: bool,
+    /// Divinité : la carte à réveiller, Aberrations mortes depuis son dernier sommeil, réveillée ?
+    pub deity: Option<Deity>,
+    pub aberrations: i32,
+    pub deity_awake: bool,
+    /// Aberrations mortes pendant ce combat, avec leurs meilleures stats (pour Y'Shaarj)
+    pub dead_aberrations: Vec<Minion>,
+    /// Stats de départ de chaque serviteur (uid -> attaque, vie)
+    pub start: Vec<(u32, i32, i32)>,
     /// Progression de Vengeance du pouvoir héroïque
     pub hp_avenge: i32,
 }
@@ -196,13 +239,70 @@ impl<'a> Combat<'a> {
             hero: effects::hero_fx(&side.hero_power),
             hp_sdn: if side.hp_sdn == [0; 4] { fx.sdn_of(&side.hero_power) } else { side.hp_sdn },
             turn: side.turn,
+            deity: side.deity.clone(),
             ..Default::default()
         };
         self.boards[s].clear();
         for m in &side.board {
             let m = if m.prepared { m.clone() } else { fx.prepare(m.clone()) };
             let m = self.fresh(m);
+            self.sides[s].start.push((m.uid, m.atk, m.hp));
             self.boards[s].push(m);
+        }
+    }
+
+    /// Divinité : chaque Aberration alliée morte la rapproche du réveil ; N'Zoth retourne dormir
+    /// à sa mort, Y'Shaarj ramène les premières Aberrations mortes.
+    fn deity_on_death(&mut self, side: usize, m: &Minion, pos: usize) {
+        if is_deity(&m.card_id) {
+            let n = if m.golden { 2 } else { 1 };
+            if m.card_id.starts_with("BGFYM_009") {
+                self.sides[side].deity_awake = false;
+                self.sides[side].aberrations = 0;
+            } else if m.card_id.starts_with("BGFYM_011") {
+                let back: Vec<Minion> = self.sides[side].dead_aberrations.iter().take(2 * n).cloned().collect();
+                for (i, b) in back.into_iter().enumerate() {
+                    let mut c = self.make(&b.card_id);
+                    c.atk = b.atk;
+                    c.hp = b.hp;
+                    c.golden = b.golden;
+                    c.sdn = b.sdn;
+                    self.summon(side, c, pos + i);
+                }
+            }
+            return;
+        }
+        if m.races & (ABERRATION_BIT | ALL_BIT) == 0 {
+            return;
+        }
+        let st = &mut self.sides[side];
+        let (sa, sh) = st.start.iter().find(|(u, _, _)| *u == m.uid).map_or((m.atk, 1), |(_, a, h)| (*a, *h));
+        let mut best = m.clone();
+        best.atk = best.atk.max(sa);
+        best.hp = sh.max(1);
+        st.dead_aberrations.push(best);
+        st.aberrations += 1;
+        if st.deity_awake || st.aberrations < DEITY_WAKE {
+            return;
+        }
+        let Some(d) = st.deity.clone() else { return };
+        st.deity_awake = true;
+        let mut g = self.make(&d.card_id);
+        g.atk = d.atk.max(1);
+        g.hp = d.hp.max(1);
+        let pos = self.boards[side].len();
+        let Some(uid) = self.summon(side, g, pos) else { return };
+        // C'Thun : ses stats réparties entre les autres serviteurs
+        if d.card_id.starts_with("BGFYM_000") {
+            let k = if d.card_id.ends_with("_G") { 2 } else { 1 };
+            let others: Vec<u32> = self.boards[side].iter().filter(|x| x.uid != uid && x.alive()).map(|x| x.uid).collect();
+            if !others.is_empty() {
+                let n = others.len() as i32;
+                for (i, o) in others.iter().enumerate() {
+                    let share = |t: i32| t * k / n + i32::from((i as i32) < (t * k) % n);
+                    self.buff(side, *o, share(d.atk), share(d.hp));
+                }
+            }
         }
     }
 
@@ -334,6 +434,7 @@ impl<'a> Combat<'a> {
         if t.divine_shield {
             t.divine_shield = false;
             effects::on_shield_changed(t);
+            effects::on_shield_lost(self, side);
             return 0;
         }
         t.hp -= amount;
@@ -473,6 +574,7 @@ impl<'a> Combat<'a> {
             }
         }
 
+        effects::on_attacked(self, enemy, t);
         // Échange de dégâts
         let (atk, cleave) = {
             let m = self.get(side, a).unwrap();
@@ -535,6 +637,7 @@ impl<'a> Combat<'a> {
             }
             for (side, pos, m) in &dying {
                 self.sides[*side].deaths += 1;
+                self.deity_on_death(*side, m, *pos);
                 effects::on_friendly_death(self, *side, m);
                 let times = 1 + effects::extra_deathrattles(self, *side);
                 for _ in 0..times {
@@ -562,6 +665,7 @@ impl<'a> Combat<'a> {
             }
         }
         effects::hero_when_space(self);
+        effects::minions_when_space(self);
         self.depth -= 1;
     }
 
