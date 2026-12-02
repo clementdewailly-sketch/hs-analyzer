@@ -299,7 +299,7 @@ fn run_lab(a: &[String]) {
     for g in 0..games {
         recs.extend(arena.play(1_000_000 + g).records);
     }
-    println!("{games} parties, {} lignes, {:.1} s", recs.len(), t0.elapsed().as_secs_f64());
+    println!("{games} parties, {} lignes, {:.1} s, {} pouvoirs héroïques mesurés", recs.len(), t0.elapsed().as_secs_f64(), arena.powers.len());
     let (m, t, b) = (arena.from_measured.get(), arena.from_text.get(), arena.from_budget.get());
     let all = (m + t + b).max(1.0);
     println!(

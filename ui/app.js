@@ -252,6 +252,7 @@ const STEP = {
   upgrade: ["i-up", "Monter au"],
   buy: ["i-coin", "Acheter"],
   play: ["i-card", "Jouer"],
+  spell: ["i-coin", "Acheter le sort"],
 };
 
 function renderPlan(s, adv) {

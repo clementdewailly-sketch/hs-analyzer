@@ -259,6 +259,7 @@ impl BgTracker {
         let local = g.local_pid.unwrap_or(-1);
         let mut offers: Vec<&Entity> = Vec::new();
         let mut spells = Vec::new();
+        let mut spell_offers = Vec::new();
         let (mut upgrade_cost, mut reroll_cost) = (0, 1);
         for e in g.entities.values() {
             if e.zone() != "PLAY" {
@@ -267,7 +268,10 @@ impl BgTracker {
             if e.controller() == dummy {
                 match e.cardtype() {
                     "MINION" => offers.push(e),
-                    "BATTLEGROUND_SPELL" => spells.push(db.name(&e.card_id)),
+                    "BATTLEGROUND_SPELL" => {
+                        spells.push(db.name(&e.card_id));
+                        spell_offers.push(super::view::SpellOffer { card_id: e.card_id.clone(), name: db.name(&e.card_id), cost: e.int("COST") });
+                    }
                     _ => {}
                 }
             } else if e.controller() == local {
@@ -287,7 +291,7 @@ impl BgTracker {
             .filter(|(i, r)| self.lobby_races & (1 << i) != 0 && **r != "ALL")
             .map(|(_, r)| *r)
             .collect();
-        TavernView { offers, spells, frozen, upgrade_cost, reroll_cost, lobby_races }
+        TavernView { offers, spells, spell_offers, frozen, upgrade_cost, reroll_cost, lobby_races }
     }
 
     fn note_races(&mut self, views: &[MinionView]) {

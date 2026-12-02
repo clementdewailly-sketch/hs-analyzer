@@ -209,10 +209,19 @@ pub struct BgState {
 
 /// Taverne de Bob pendant le recrutement.
 #[derive(Clone, Debug, Serialize, Default)]
+pub struct SpellOffer {
+    pub card_id: String,
+    pub name: String,
+    pub cost: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
 pub struct TavernView {
     pub offers: Vec<MinionView>,
     /// Sorts de taverne proposés (noms)
     pub spells: Vec<String>,
+    /// Sorts de taverne proposés : carte, nom, coût
+    pub spell_offers: Vec<SpellOffer>,
     pub frozen: bool,
     /// Coût pour monter de niveau (0 = niveau maximum)
     pub upgrade_cost: i64,

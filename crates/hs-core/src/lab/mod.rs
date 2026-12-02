@@ -110,6 +110,8 @@ pub struct Bot {
     pub last_opp: Option<usize>,
     /// Or maximum gagné par des effets
     pub max_gold: i32,
+    /// Pouvoir héroïque (mesuré dans tes parties) : carte et façon de se déclencher
+    pub power: Option<(String, &'static str)>,
 }
 
 /// Un joueur au moment d'un combat.
@@ -196,15 +198,30 @@ pub struct Arena<'a> {
     pub text: HashMap<String, TextFx>,
     pub text_factor: f64,
     pub from_text: Cell<f64>,
+    /// Pouvoirs héroïques mesurés dans les vraies parties (donnés au hasard aux bots)
+    pub powers: Vec<(String, &'static str)>,
 }
 
 impl<'a> Arena<'a> {
     pub fn new(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Self {
-        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0) }
+        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new() }
     }
 
     /// Les bots appliquent ce que chaque carte fait vraiment (mesuré dans le Power.log).
     pub fn with_measured(mut self, table: Table, boost: ShopBoost) -> Self {
+        // Pouvoirs héroïques : « …_HP_… » ou « …_HERO_…p », vus au moins deux fois
+        let mut powers: Vec<(String, &'static str)> = table
+            .0
+            .iter()
+            .filter(|(_, s)| s.n >= 2 && !s.summary().is_empty())
+            .filter_map(|(k, _)| {
+                let (id, kind) = k.split_once('|')?;
+                let power = id.contains("_HP_") || (id.contains("_HERO_") && id.ends_with('p'));
+                power.then(|| (id.to_string(), if kind == "POWER" { "POWER" } else { "TRIGGER" }))
+            })
+            .collect();
+        powers.sort();
+        self.powers = powers;
         self.measured = Some((table, boost));
         self
     }
@@ -285,7 +302,11 @@ impl<'a> Arena<'a> {
 
     /// Fin du recrutement : les effets qui se déclenchent à chaque tour (fin de tour…).
     fn end_of_turn(&self, b: &mut Bot, round: usize, rng: &mut SmallRng) {
-        let ids: Vec<String> = b.board.iter().map(|m| m.card_id.to_string()).collect();
+        let mut ids: Vec<String> = b.board.iter().map(|m| m.card_id.to_string()).collect();
+        // Pouvoir héroïque passif : il se déclenche comme un effet de fin de tour
+        if let Some((id, "TRIGGER")) = b.power.as_ref().map(|(i, k)| (i.clone(), *k)) {
+            ids.push(id);
+        }
         for id in ids {
             let Some(s) = self.effect(&id, "TRIGGER").cloned() else {
                 let mut g = 0;
@@ -352,6 +373,7 @@ impl<'a> Arena<'a> {
                     placement: 0,
                     last_opp: None,
                     max_gold: 0,
+                    power: self.powers.choose(&mut rng).cloned(),
                 }
             })
             .collect();
@@ -541,6 +563,14 @@ impl<'a> Arena<'a> {
                 if *n >= 2 {
                     b.focus = 1 << i;
                 }
+            }
+        }
+        // Pouvoir héroïque activable : une pièce s'il en reste
+        if let Some((id, "POWER")) = b.power.clone().as_ref().map(|(i, k)| (i.clone(), *k)) {
+            if gold >= 1 {
+                gold -= 1;
+                spent += 1;
+                self.on_play(b, &id, round, &mut gold, rng);
             }
         }
         let tempo = (spent as f64 / gold0 as f64).clamp(0.25, 1.0);

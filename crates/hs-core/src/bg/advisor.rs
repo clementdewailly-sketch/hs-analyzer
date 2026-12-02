@@ -58,6 +58,8 @@ pub struct RecruitInput {
     /// Types vus dans la partie et copies hors du pool (pour les relances)
     pub lobby: u16,
     pub taken: HashMap<String, u32>,
+    /// Sorts de taverne proposés
+    pub spells: Vec<crate::bg::view::SpellOffer>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -524,9 +526,15 @@ pub fn advise(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Recommendation {
 
     let offers = offer_evals(inp, &plans, best_i, baseline_i);
     let rolls = roll_odds(inp, pool, plans[best_i].eval.gold_left);
+    let mut best = plans[best_i].eval.clone();
+    // L'or qui reste peut payer un sort de taverne utile (effet mesuré ou lu dans son texte)
+    if let Some(sp) = best_spell(inp, &plans[best_i].board, best.gold_left) {
+        best.gold_left -= sp.cost;
+        best.steps.push(Step { kind: "spell", name: sp.name.clone(), card_id: sp.card_id.clone() });
+    }
     Recommendation {
         turn: inp.turn,
-        best: plans[best_i].eval.clone(),
+        best,
         alternatives: order.iter().skip(1).take(2).map(|&i| plans[i].eval.clone()).collect(),
         baseline: plans[baseline_i].eval.clone(),
         offers,
@@ -536,6 +544,29 @@ pub fn advise(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Recommendation {
         combats,
         micros: t0.elapsed().as_micros() as u64,
     }
+}
+
+/// Le sort de taverne le plus utile qu'on peut se payer avec l'or restant.
+fn best_spell<'a>(inp: &'a RecruitInput, board: &[Unit], gold: i64) -> Option<&'a crate::bg::view::SpellOffer> {
+    use crate::bg::{cardtext, tavernfx};
+    let races = |r: u16| board.iter().filter(|u| u.m.races & (r | (1 << 11)) != 0).count();
+    let value = |id: &str| -> f64 {
+        if let Some(s) = tavernfx::stat(id, "POWER", 1) {
+            let n = s.n as f64;
+            return 0.05 * (s.per_trigger() + s.summon_stats as f64 / n) + 0.1 * (s.gold + s.max_gold) as f64 / n + 0.3 * s.to_hand as f64 / n;
+        }
+        cardtext::get(id).filter(|t| t.kind == "POWER").map_or(0.0, |t| {
+            let stats = (t.atk + t.hp) as f64 * t.targets(board.len(), races) as f64 * cardtext::TEXT_FACTOR;
+            0.05 * (stats + t.summons * t.summon_stats as f64) + 0.1 * t.gold as f64 + 0.3 * t.to_hand
+        })
+    };
+    inp.spells
+        .iter()
+        .filter(|s| s.cost <= gold)
+        .map(|s| (s, value(&s.card_id) / (s.cost.max(1) as f64)))
+        .filter(|(_, v)| *v > 0.05)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(s, _)| s)
 }
 
 fn offer_evals(inp: &RecruitInput, plans: &[Plan], best_i: usize, baseline_i: usize) -> Vec<OfferEval> {

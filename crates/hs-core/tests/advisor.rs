@@ -52,6 +52,7 @@ fn input(board: Vec<MinionView>, offers: Vec<MinionView>, gold: i64, opp: Vec<Op
         opponents: opp,
         lobby: 0,
         taken: HashMap::new(),
+        spells: Vec::new(),
     }
 }
 

@@ -271,6 +271,7 @@ impl Plugin for Tavern {
                     hp_sdn: st.hero_power.as_ref().map_or([0; 4], |p| p.sdn),
                     opponents,
                     lobby: ctx.tracker.lobby_races(),
+                    spells: tav.spell_offers.clone(),
                 };
                 ctx.advise(NAME, "lobby", "Le lobby".into(), String::new(), "info", json!({ "kind": "lobby", "turn": st.turn, "players": intel }));
                 let k = key(&input);

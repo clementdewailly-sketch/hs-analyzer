@@ -36,6 +36,7 @@ fn verb(kind: &str) -> &str {
         "upgrade" => "monte de niveau",
         "reroll" => "relance",
         "freeze" => "gèle",
+        "spell" => "achète le sort",
         _ => kind,
     }
 }
