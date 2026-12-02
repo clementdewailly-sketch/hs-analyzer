@@ -34,6 +34,9 @@ pub struct MinionView {
     /// Types cités dans le texte de la carte (synergies)
     #[serde(skip)]
     pub refs: u16,
+    /// Texte de la carte, valeurs remplies (seules <b> et <i> restent)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 impl MinionView {
@@ -219,6 +222,8 @@ pub struct SpellOffer {
     pub card_id: String,
     pub name: String,
     pub cost: i64,
+    pub art: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]

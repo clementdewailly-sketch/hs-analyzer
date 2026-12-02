@@ -119,6 +119,69 @@ impl CardDb {
         WORDS.iter().filter(|(w, _)| t.contains(w)).fold(0, |acc, (_, r)| acc | crate::sim::engine::race_bit(r))
     }
 
+    /// Texte de la carte tel qu'affiché en jeu : valeurs {0}..{3} remplies (celles du serviteur,
+    /// sinon celles des données du jeu), accords « |4(pièce,pièces) », seules <b> et <i> gardées.
+    pub fn display_text(&self, id: &str, sdn: [i32; 4]) -> String {
+        let Some(c) = self.get(id) else { return String::new() };
+        let raw = c.text.split('@').next().unwrap_or("").replace("[x]", "");
+        let defaults = default_sdn(id);
+        let mut t = String::with_capacity(raw.len());
+        let mut chars = raw.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '{' => {
+                    let mut k = String::new();
+                    for d in chars.by_ref() {
+                        if d == '}' {
+                            break;
+                        }
+                        k.push(d);
+                    }
+                    let i: usize = k.parse().unwrap_or(9);
+                    let v = sdn.get(i).copied().filter(|v| *v != 0).or_else(|| defaults.get(i).copied()).unwrap_or(0);
+                    t.push_str(&v.to_string());
+                }
+                '|' if chars.peek() == Some(&'4') => {
+                    chars.next();
+                    let mut inner = String::new();
+                    if chars.peek() == Some(&'(') {
+                        chars.next();
+                        for d in chars.by_ref() {
+                            if d == ')' {
+                                break;
+                            }
+                            inner.push(d);
+                        }
+                    }
+                    let (one, many) = inner.split_once(',').unwrap_or((&inner, &inner));
+                    let n: i64 = t.trim_end().rsplit(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse().ok()).unwrap_or(2);
+                    t.push_str(if n > 1 { many } else { one });
+                }
+                '_' => t.push('\u{a0}'),
+                '\n' | '\r' => t.push(' '),
+                '$' | '#' => {}
+                _ => t.push(ch),
+            }
+        }
+        // Balises : seules <b> et <i> restent
+        let mut out = String::with_capacity(t.len());
+        let mut rest = t.as_str();
+        while let Some(p) = rest.find('<') {
+            out.push_str(&rest[..p]);
+            let Some(e) = rest[p..].find('>') else {
+                rest = "";
+                break;
+            };
+            let tag = &rest[p..p + e + 1];
+            if ["<b>", "</b>", "<i>", "</i>"].contains(&tag) {
+                out.push_str(tag);
+            }
+            rest = &rest[p + e + 1..];
+        }
+        out.push_str(rest);
+        out.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    }
+
     /// Illustration d'un ID de base de données (tavernier, etc.).
     pub fn art_by_dbf(&self, dbf: i64) -> String {
         self.cards.values().find(|c| c.dbf_id == dbf).map_or(String::new(), |c| self.art(&c.id))
@@ -152,5 +215,24 @@ impl CardDb {
                 let races = if c.races.is_empty() { c.race.iter().cloned().collect() } else { c.races.clone() };
                 (c.id.clone(), crate::sim::effects::CardBase { atk: c.attack, hp: c.health, tier: c.tech_level.max(1), races: crate::sim::engine::race_bits(&races), flags })
             })
+    }
+}
+
+/// Valeurs {0}..{3} d'une carte d'après les données du jeu.
+fn default_sdn(id: &str) -> [i32; 4] {
+    static MAP: std::sync::OnceLock<HashMap<&'static str, [i32; 4]>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| crate::sim::defaults::SDN.iter().copied().collect()).get(id).copied().unwrap_or([0; 4])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_text_fills_values_and_keeps_bold() {
+        let card = r#"[{"id":"T1","dbfId":1,"name":"Test","type":"MINION","text":"[x]<b>Cri de guerre :</b> donne +{0}/+{1} et {2} |4(pièce,pièces) d’or_à <i>vos</i> <span>serviteurs</span>.@Autre"}]"#;
+        let db = CardDb::from_json(card.as_bytes()).unwrap();
+        assert_eq!(db.display_text("T1", [2, 3, 1, 0]), "<b>Cri de guerre :</b> donne +2/+3 et 1 pièce d’or\u{a0}à <i>vos</i> serviteurs.");
+        assert_eq!(db.display_text("T1", [2, 3, 4, 0]), "<b>Cri de guerre :</b> donne +2/+3 et 4 pièces d’or\u{a0}à <i>vos</i> serviteurs.");
     }
 }

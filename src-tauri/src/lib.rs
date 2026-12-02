@@ -22,6 +22,8 @@ struct AppState {
     engine: Arc<Mutex<Engine>>,
     settings: Arc<RwLock<Settings>>,
     settings_path: PathBuf,
+    brain: hs_core::ai::SharedBrain,
+    cards: Arc<RwLock<CardDb>>,
 }
 
 #[tauri::command]
@@ -77,6 +79,34 @@ fn lab_status(state: State<AppState>) -> serde_json::Value {
         "games": labo::GAMES.load(Ordering::Relaxed),
         "running": labo::RUNNING.load(Ordering::Relaxed),
     })
+}
+
+/// Écran « Progrès » : tes parties, les conseils suivis, ce que l'IA et le labo ont appris.
+#[tauri::command]
+fn player_stats(state: State<AppState>) -> serde_json::Value {
+    use std::sync::atomic::Ordering;
+    let mut v = state.brain.lock().unwrap_or_else(|e| e.into_inner()).progress();
+    let db = state.cards.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(games) = v["games"].as_array_mut() {
+        for g in games {
+            let art = db.art(g["hero"].as_str().unwrap_or(""));
+            g["art"] = art.into();
+        }
+    }
+    v["lab"] = serde_json::json!({
+        "enabled": state.settings.read().unwrap_or_else(|e| e.into_inner()).lab_enabled,
+        "games": labo::GAMES.load(Ordering::Relaxed),
+        "running": labo::RUNNING.load(Ordering::Relaxed),
+    });
+    v
+}
+
+/// Plein écran (F11) : la fenêtre couvre tout l'écran, barre des tâches comprise.
+#[tauri::command]
+fn toggle_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let on = !window.is_fullscreen().map_err(|e| e.to_string())?;
+    window.set_fullscreen(on).map_err(|e| e.to_string())?;
+    Ok(on)
 }
 
 #[tauri::command]
@@ -156,7 +186,7 @@ pub fn run() {
             // L'IA locale apprend de chaque combat et surveille l'analyseur.
             eng.attach_ai(brain.clone());
             let engine = Arc::new(Mutex::new(eng));
-            app.manage(AppState { engine: engine.clone(), settings: settings.clone(), settings_path });
+            app.manage(AppState { engine: engine.clone(), settings: settings.clone(), settings_path, brain: brain.clone(), cards: cards.clone() });
 
             // Base de cartes en arrière-plan : l'app démarre tout de suite, les noms arrivent ensuite.
             {
@@ -188,6 +218,8 @@ pub fn run() {
             bob_quick,
             lab_status,
             lab_settings,
+            player_stats,
+            toggle_fullscreen,
             bob_pull,
             bob_settings
         ])

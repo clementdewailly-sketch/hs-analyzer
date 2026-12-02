@@ -15,6 +15,7 @@
         "height": 880,
         "minWidth": 860,
         "minHeight": 560,
+        "maximized": true,
         "backgroundColor": "#181110"
       }
     ],

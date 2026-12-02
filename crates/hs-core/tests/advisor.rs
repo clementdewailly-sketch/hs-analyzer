@@ -32,6 +32,7 @@ fn view(fx: &Effects, id: &str, atk: i32, hp: i32) -> MinionView {
         rally: false,
         cost: 3,
         refs: 0,
+        text: String::new(),
     }
 }
 

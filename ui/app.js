@@ -55,6 +55,48 @@ function minion(m, { badge = "", cls = "" } = {}) {
     </div>
     <div class="name">${esc(m.name)}</div>${badge}</div>`;
 }
+/** Texte de carte venu du moteur : tout est échappé, seules <b> et <i> reviennent. */
+const richText = (t) => esc(t).replace(/&lt;(\/?)([bi])&gt;/g, "<$1$2>");
+const plain = (t) => String(t || "").replace(/<\/?[bi]>/g, "");
+
+/** Carte complète (offres, board) : portrait, nom, texte avec ses vraies valeurs, stats. */
+function card(m, { badge = "", cls = "" } = {}) {
+  const art = [m.taunt && "taunt", m.divine_shield && "shield", m.reborn && "reborn", m.stealth && "stealth"].filter(Boolean).join(" ");
+  const marks = [];
+  if ((m.special || []).includes("DEATHRATTLE")) marks.push(icon("i-skull", "dr"));
+  if (m.poisonous || m.venomous) marks.push(icon("i-drop", "venom"));
+  if (m.windfury > 1) marks.push(icon("i-wind", "wind"));
+  const tier = Math.max(1, Math.min(7, m.tier || 1));
+  const races = (m.races || []).filter((r) => r !== "INVALID").map((r) => (r === "ALL" ? "Tous" : RACE1[r] || r)).join(" · ");
+  const title = `${m.name}${m.golden ? " (doré)" : ""}, ${m.atk}/${m.hp}, niveau ${m.tier}${m.text ? `\n${plain(m.text)}` : ""}`;
+  return `<article class="mc ${m.golden ? "golden " : ""}${cls}" title="${esc(title)}">
+    <div class="frame">
+      <div class="art ${art}"><div class="face" style="background-image:url('${esc(m.art)}')"></div>
+        <div class="tiers">${icon("i-star").repeat(tier)}</div><div class="marks">${marks.join("")}</div></div>
+      <h3 class="nm">${esc(m.name)}</h3>
+      <p class="tx">${richText(m.text)}</p>
+      ${races ? `<span class="race">${esc(races)}</span>` : ""}
+      <span class="gem atk">${icon("i-gem")}<b${m.atk >= 100 ? ' class="wide"' : ""}>${m.atk}</b></span>
+      <span class="gem hp">${icon("i-drop")}<b${m.hp >= 100 ? ' class="wide"' : ""}>${m.hp}</b></span>
+    </div>${badge}</article>`;
+}
+
+/** Sort de la taverne : illustration, coût, texte. */
+function spellCard(sp, picked) {
+  return `<article class="mc spell${picked ? " picked" : ""}" title="${esc(`${sp.name}, ${sp.cost} pièce${sp.cost > 1 ? "s" : ""}\n${plain(sp.text)}`)}">
+    <div class="frame">
+      <div class="art"><div class="face" style="background-image:url('${esc(sp.art)}')"></div></div>
+      <h3 class="nm">${esc(sp.name)}</h3>
+      <p class="tx">${richText(sp.text)}</p>
+      <span class="gem cost">${icon("i-coin")}<b>${sp.cost}</b></span>
+    </div><div class="badges">${picked ? `<span class="pick">Conseillé</span>` : ""}</div></article>`;
+}
+const cards = (list, empty, opts) => (list && list.length ? list.map((m) => card(m, opts && opts(m))).join("") : `<span class="empty">${empty}</span>`);
+const RACE1 = {
+  BEAST: "Bête", DEMON: "Démon", DRAGON: "Dragon", ELEMENTAL: "Élémentaire", MECHANICAL: "Méca", MURLOC: "Murloc",
+  NAGA: "Naga", PIRATE: "Pirate", QUILBOAR: "Huran", UNDEAD: "Mort-vivant", ABERRATION: "Aberration",
+};
+
 const board = (list, empty, opts) => (list && list.length ? list.map((m) => minion(m, opts && opts(m))).join("") : `<span class="empty">${empty}</span>`);
 
 function scale(el, sim) {
@@ -84,7 +126,7 @@ function render(p) {
 
   const s = p.state;
   show($("idle"), !s);
-  renderAi(p.ai, !s);
+  renderAi(p.ai);
   for (const id of ["lobby", "stage", "side"]) show($(id), !!s);
   if (!s) {
     setHTML($("facts"), "");
@@ -130,7 +172,19 @@ function renderFacts(s, find) {
     <span class="fact" title="Niveau de taverne">${icon("i-star", "star")}<b>${s.tier || "–"}</b></span>
     <span class="fact" title="Pièces d'or">${icon("i-coin", "coin")}<b>${s.gold}</b></span>
     ${forecastFact(s, find)}
+    ${deityFact(s.deity)}
     ${s.duo ? `<span class="phase duo" title="Les conseils sont calculés comme en solo pour l'instant">Mode Duo, conseils approximatifs</span>` : ""}`);
+}
+
+const DEITY_ART = { BGFYM_000: "C'Thun", BGFYM_009: "N'Zoth", BGFYM_011: "Y'Shaarj" };
+function deityName(d) {
+  return DEITY_ART[d.card_id.slice(0, 9)] || "Divinité";
+}
+// Ta Divinité : se réveille en combat après 4 Aberrations alliées mortes
+function deityFact(d) {
+  if (!d) return "";
+  const art = `https://art.hearthstonejson.com/v1/256x/${d.card_id}.jpg`;
+  return `<span class="fact deity" title="Ta Divinité : elle se réveille en combat une fois que 4 Aberrations alliées sont mortes."><i style="background-image:url('${art}')"></i>${esc(deityName(d))} <b>${d.atk}/${d.hp}</b></span>`;
 }
 
 // Place prévue par le labo pour le board du dernier combat
@@ -191,7 +245,7 @@ function renderLobby(s, lobby) {
 function renderStage(s, adv, fight, fighting) {
   const shop = s.phase === "shop" && s.tavern;
   const showFight = fight && (fighting || s.phase === "over");
-  let topTitle, top, topPills = "", mine = s.board, mineTitle = "Ton board";
+  let topTitle, top, topPills = "", mine = s.board, mineTitle = "Ton board", topCount = 7;
 
   if (shop) {
     const tav = s.tavern;
@@ -205,32 +259,36 @@ function renderStage(s, adv, fight, fighting) {
       tav.frozen ? pill(`${icon("i-snow")}Gelée`, "frost") : "",
     ].join("");
     // L'ordre est celui du jeu : on annote sans trier.
+    const spells = tav.spell_offers || [];
+    const spellPick = rec && rec.best.steps.find((st) => st.kind === "spell");
     top = tav.offers.length
       ? tav.offers.map((m, i) => {
           const o = rec && rec.offers.find((x) => x.index === i && x.card_id === m.card_id);
-          return minion(m, { badge: offerBadge(o), cls: [tav.frozen && "frozen", o && o.in_best && "picked"].filter(Boolean).join(" ") });
+          return card(m, { badge: offerBadge(o), cls: [tav.frozen && "frozen", o && o.in_best && "picked"].filter(Boolean).join(" ") });
         }).join("")
       : `<span class="empty">La taverne est vide.</span>`;
-    if (tav.spells && tav.spells.length) topPills += tav.spells.map((n) => pill(esc(n), "", "Sort de taverne")).join("");
+    if (spells.length) top += `<span class="divider" aria-hidden="true"></span>` + spells.map((sp) => spellCard(sp, spellPick && spellPick.card_id === sp.card_id)).join("");
+    topCount = tav.offers.length + spells.length;
   } else if (showFight) {
     const name = fight.title.replace(/^Combat contre /, "");
     topTitle = `Board de ${name}`;
-    top = board(fight.data.opp_board, "Aucun serviteur.");
+    top = cards(fight.data.opp_board, "Aucun serviteur.");
     mine = fight.data.my_board;
     mineTitle = s.phase === "over" ? `Ton board au dernier combat` : "Ton board";
   } else {
     const kb = s.next_opponent_board;
     topTitle = s.next_opponent ? `Board de ${s.next_opponent.name}` : "Board adverse";
-    top = board(kb && kb.board, "Visible au premier affrontement.");
+    top = cards(kb && kb.board, "Visible au premier affrontement.");
   }
 
   $("top-title").textContent = topTitle;
   setHTML($("top-pills"), topPills);
+  $("top-board").style.setProperty("--n", Math.max(7, topCount));
   setHTML($("top-board"), top);
   $("seam").classList.toggle("versus", !!showFight && !shop);
   $("mine-title").textContent = mineTitle;
   setHTML($("me-pills"), [power(s.hero_power), ...(s.trinkets || []).map(power)].filter(Boolean).join(""));
-  setHTML($("my-board"), board(mine, "Aucun serviteur sur ton board."));
+  setHTML($("my-board"), cards(mine, "Aucun serviteur sur ton board."));
   const hand = shop ? s.hand || [] : [];
   show($("row-hand"), hand.length > 0);
   setHTML($("hand-board"), board(hand, ""));
@@ -290,7 +348,6 @@ function renderPlan(s, adv) {
     : `Simulé contre ${[...new Set(rec.opponents.map((n) => n.replace(/ \((prudent|médian|fort)\)$/, "")))].join(", ")}, boards projetés à aujourd'hui`;
   sub += ` (${num(rec.combats)} combats en ${Math.max(1, Math.round(rec.micros / 1000))} ms).`;
   if (b.lethal >= 0.01) sub = `Risque de mort ${pct(b.lethal)} %. ` + sub;
-  sub += " Les cris de guerre et les effets d'or ne sont pas encore évalués.";
   $("plan-sub").textContent = sub;
 }
 
@@ -348,9 +405,9 @@ function renderOdds(s, odds) {
       <span class="bar"><i style="width:${pct(r.p_refresh)}%"></i></span>
       <small>D'en voir au moins un par taverne, ${fr(r.expected)} en moyenne. ${r.on_board} sur ton board.</small></li>`);
   }
-  if (d && d.lobby && d.lobby.length) items.push(`<li><small>Types vus dans la partie : ${d.lobby.map((r) => RACE[r] || r).join(", ")}.</small></li>`);
+  // Les trois plus utiles : la colonne doit tenir sur l'écran
   show($("card-odds"), items.length > 0);
-  setHTML($("odds"), items.join(""));
+  setHTML($("odds"), items.slice(0, 3).join(""));
 }
 
 function renderEnd(s, debrief) {
@@ -408,26 +465,14 @@ function renderHeroes(s, adv) {
 
 const SEVERITY = { 1: "info", 2: "à surveiller", 3: "probable bug" };
 
-function renderAi(ai, idle) {
+function renderAi(ai) {
   if (!ai) {
-    show($("card-ai"), false);
     $("idle-ai").textContent = "";
     return;
   }
   const learned = `Appris de ${num(ai.combats)} combat${ai.combats > 1 ? "s" : ""} et ${ai.games} partie${ai.games > 1 ? "s" : ""}.`;
   const acc = ai.accuracy != null ? ` Le simulateur a vu juste dans ${pct(ai.accuracy)} % des combats.` : "";
-  const net = ai.net_active
-    ? " Son réseau de neurones corrige désormais les estimations."
-    : ai.samples < ai.min_samples
-      ? ` Réseau de neurones en apprentissage (${ai.samples} / ${ai.min_samples} combats).`
-      : " Son réseau de neurones ne fait pas encore mieux que le simulateur : il continue d'apprendre.";
   $("idle-ai").textContent = `Bob, ton IA locale : ${learned}${acc}`;
-  show($("card-ai"), !idle);
-  $("ai-status").textContent = learned + acc + net;
-  setHTML($("ai-issues"), (ai.issues || []).map((i) =>
-    `<li class="sev${i.severity}"><b>${esc(i.title)}</b>${i.count > 1 ? ` <small>×${i.count}</small>` : ""}<small class="sev">${SEVERITY[i.severity] || ""}</small><span>${esc(i.detail)}</span></li>`).join(""));
-  const more = ai.issue_count > (ai.issues || []).length ? `${ai.issue_count} problèmes au total. ` : "";
-  $("ai-report").textContent = ai.report ? `${more}Rapport complet : ${ai.report}` : "";
 }
 
 // --- Bob, l'assistant conversationnel (modèle local via Ollama) -----------------------
@@ -571,6 +616,7 @@ function bobToggle(open) {
   show($("bob"), open);
   $("bob-open").setAttribute("aria-expanded", String(open));
   document.body.classList.toggle("bob-on", open);
+  $("bob-open").classList.toggle("on", open);
   if (open) {
     bobQuestions();
     bobRefresh();
@@ -620,12 +666,6 @@ $("lab-on").addEventListener("change", async () => {
 });
 
 // --- Réglages -----------------------------------------------------------------------
-$("settings-btn").addEventListener("click", () => {
-  const open = $("settings").hidden;
-  $("settings").hidden = !open;
-  $("settings-btn").setAttribute("aria-expanded", String(open));
-  if (open) labRefresh();
-});
 $("hs-dir-save").addEventListener("click", async () => {
   try {
     const found = await invoke("set_hearthstone_dir", { dir: $("hs-dir").value });
@@ -636,6 +676,215 @@ $("hs-dir-save").addEventListener("click", async () => {
     $("hs-dir-result").textContent = `Enregistrement impossible : ${e}`;
   }
 });
+
+// --- Menu : une vue à la fois --------------------------------------------------------
+const VIEWS = ["live", "progress", "lab", "settings"];
+let view = "live";
+let statsTimer = null;
+
+function goto(v) {
+  if (!VIEWS.includes(v)) return;
+  view = v;
+  for (const id of VIEWS) show($(`view-${id}`), id === v);
+  document.querySelectorAll(".nav[data-view]").forEach((b) => {
+    const on = b.dataset.view === v;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  clearInterval(statsTimer);
+  if (v === "progress" || v === "lab") {
+    loadStats();
+    statsTimer = setInterval(loadStats, 30000);
+  }
+  if (v === "lab") labRefresh();
+}
+document.querySelectorAll(".nav[data-view]").forEach((b) => b.addEventListener("click", () => goto(b.dataset.view)));
+document.addEventListener("click", (e) => {
+  const g = e.target.closest("[data-goto]");
+  if (g) goto(g.dataset.goto);
+});
+
+// --- Plein écran (F11) ---------------------------------------------------------------
+async function toggleFullscreen() {
+  let on;
+  if (TAURI) {
+    try {
+      on = await invoke("toggle_fullscreen");
+    } catch {
+      return;
+    }
+  } else if (document.fullscreenElement) {
+    await document.exitFullscreen();
+    on = false;
+  } else {
+    await document.documentElement.requestFullscreen().catch(() => {});
+    on = !!document.fullscreenElement;
+  }
+  const use = on ? "#i-compress" : "#i-expand";
+  document.querySelectorAll("#fs-btn use, #fs-btn2 use").forEach((u) => u.setAttribute("href", use));
+  $("fs-btn").querySelector("span").textContent = on ? "Fenêtre" : "Plein écran";
+  $("fs-btn2").lastChild.textContent = on ? "Revenir en fenêtre" : "Passer en plein écran";
+}
+$("fs-btn").addEventListener("click", toggleFullscreen);
+$("fs-btn2").addEventListener("click", toggleFullscreen);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "F11") {
+    e.preventDefault();
+    toggleFullscreen();
+  }
+});
+
+// --- Statistiques du joueur, de l'IA et du labo ----------------------------------------
+async function loadStats() {
+  let st;
+  try {
+    st = TAURI ? await invoke("player_stats") : window.MOCK_STATS;
+  } catch {
+    st = null;
+  }
+  if (!st) return;
+  renderProgress(st);
+  renderLab(st);
+}
+
+const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+const date = (ts) => new Date(ts).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const placeChip = (p, duo) => `<span class="place-chip${p === 1 ? " first" : p <= (duo ? 2 : 4) ? " good" : ""}">${p ? ordinal(p) : "?"}</span>`;
+const tile = (value, label, lead) => `<div class="tile${lead ? " lead" : ""}"><b>${value}</b><span>${label}</span></div>`;
+
+function renderProgress(st) {
+  const games = (st.games || []).filter((g) => g.place > 0);
+  const solo = games.filter((g) => !g.duo);
+  const duo = games.filter((g) => g.duo);
+  $("progress-sub").textContent = games.length
+    ? `${games.length} partie${games.length > 1 ? "s" : ""} suivie${games.length > 1 ? "s" : ""} par l'app (${solo.length} en solo, ${duo.length} en Duo).`
+    : "";
+  if (!games.length) {
+    setHTML($("progress-tiles"), "");
+    const empty = `<p class="empty-state">Tes statistiques apparaîtront ici après ta première partie suivie par l'app.</p>`;
+    for (const id of ["progress-chart", "progress-heroes", "progress-games", "progress-races", "progress-advice"]) setHTML($(id), empty);
+    return;
+  }
+  const combats = games.reduce((a, g) => a + g.wins + g.ties + g.losses, 0);
+  const wins = games.reduce((a, g) => a + g.wins, 0);
+  const adv = games.reduce((a, g) => [a[0] + (g.advice ? g.advice[0] : 0), a[1] + (g.advice ? g.advice[1] : 0)], [0, 0]);
+  setHTML($("progress-tiles"), [
+    tile(games.length, "parties jouées"),
+    solo.length ? tile(fr(avg(solo.map((g) => g.place))), "place moyenne en solo", true) : "",
+    solo.length ? tile(`${pct(solo.filter((g) => g.place <= 4).length / solo.length)}<small>%</small>`, "de top 4 en solo") : "",
+    duo.length ? tile(`${fr(avg(duo.map((g) => g.place)))}<small>/4</small>`, "place moyenne en Duo") : "",
+    tile(games.filter((g) => g.place === 1).length, "parties gagnées"),
+    combats ? tile(`${pct(wins / combats)}<small>%</small>`, `de combats gagnés (${num(combats)})`) : "",
+    adv[1] ? tile(`${pct(adv[0] / adv[1])}<small>%</small>`, "de tours au niveau du conseil") : "",
+  ].join(""));
+  setHTML($("progress-chart"), placeChart(solo.slice(-30)) + (duo.length ? `<p class="chart-note">Le graphique montre tes parties en solo. En Duo : ${duo.length} partie${duo.length > 1 ? "s" : ""}, ${fr(avg(duo.map((g) => g.place)))}e place d'équipe en moyenne sur 4.</p>` : ""));
+
+  // Par héros
+  const by = (key) => {
+    const m = new Map();
+    for (const g of solo.length ? solo : games) {
+      const k = key(g);
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(g);
+    }
+    return [...m.entries()].sort((a, b) => b[1].length - a[1].length || avg(a[1].map((g) => g.place)) - avg(b[1].map((g) => g.place)));
+  };
+  setHTML($("progress-heroes"), `<table class="tbl"><thead><tr><th>Héros</th><th class="n">Parties</th><th class="n">Place moy.</th><th class="n">Meilleure</th></tr></thead><tbody>${
+    by((g) => g.hero_name).slice(0, 8).map(([name, gs]) => `<tr><td><span class="who"><i style="background-image:url('${esc(gs[0].art || "")}')"></i>${esc(name || "?")}</span></td>
+      <td class="n">${gs.length}</td><td class="n">${fr(avg(gs.map((g) => g.place)))}</td><td class="n">${placeChip(Math.min(...gs.map((g) => g.place)), gs[0].duo)}</td></tr>`).join("")
+  }</tbody></table>`);
+  setHTML($("progress-races"), `<table class="tbl"><thead><tr><th>Type principal en fin de partie</th><th class="n">Parties</th><th class="n">Place moy.</th></tr></thead><tbody>${
+    by((g) => g.main_race || "").map(([r, gs]) => `<tr><td>${esc(RACE[r] || r || "Mélange")}</td><td class="n">${gs.length}</td><td class="n">${fr(avg(gs.map((g) => g.place)))}</td></tr>`).join("")
+  }</tbody></table>`);
+
+  // Dernières parties
+  setHTML($("progress-games"), `<table class="tbl"><thead><tr><th>Date</th><th>Héros</th><th>Mode</th><th class="n">Place</th><th class="n">V / É / D</th><th class="n">Tours</th><th class="n">Conseil suivi</th><th class="n">Place prévue</th></tr></thead><tbody>${
+    games.slice(-12).reverse().map((g) => `<tr><td>${date(g.ts)}</td><td><span class="who"><i style="background-image:url('${esc(g.art || "")}')"></i>${esc(g.hero_name || "?")}</span></td>
+      <td>${g.duo ? "Duo" : "Solo"}</td><td class="n">${placeChip(g.place, g.duo)}</td><td class="n">${g.wins} / ${g.ties} / ${g.losses}</td><td class="n">${g.turns}</td>
+      <td class="n">${g.advice && g.advice[1] ? `${g.advice[0]} / ${g.advice[1]}` : "–"}</td><td class="n">${g.forecast ? dec(g.forecast) : "–"}</td></tr>`).join("")
+  }</tbody></table>`);
+
+  // Le conseiller suivi ou non
+  const pl = st.plans || {};
+  const rate = (r) => (r && r[0] + r[1] + r[2] ? `${pct(r[0] / (r[0] + r[1] + r[2]))} %` : "–");
+  setHTML($("progress-advice"), pl.turns ? `<div class="kv">
+      <span>Tours où le plan conseillé a été suivi</span><b>${pl.followed} / ${pl.turns}</b>
+      <span>Combats gagnés en suivant le plan</span><b>${rate(pl.followed_results)}</b>
+      <span>Combats gagnés en jouant autrement</span><b>${rate(pl.ignored_results)}</b>
+      ${adv[1] ? `<span>Tours au niveau du conseil (débriefs)</span><b>${adv[0]} / ${adv[1]}</b>` : ""}</div>`
+    : `<p class="empty-state">Pas encore assez de tours joués avec le conseiller.</p>`);
+}
+
+/** Places en solo, partie après partie : une colonne par partie, plus haute quand la place est meilleure. */
+function placeChart(games) {
+  if (!games.length) return `<p class="empty-state">Pas encore de partie en solo.</p>`;
+  const W = 1120, H = 250, L = 40, B = 26, T = 18;
+  const ph = H - B - T;
+  const y = (v) => T + ph - (v / 8) * ph; // v = 9 - place : 1 (8e) à 8 (1re)
+  const slot = (W - L) / Math.max(games.length, 8);
+  const bw = Math.min(24, slot * 0.6);
+  const ticks = [[1, "1re"], [4, "4e"], [8, "8e"]].map(([p, t]) => `<line class="grid-line" x1="${L}" x2="${W}" y1="${y(9 - p)}" y2="${y(9 - p)}"/><text class="ax" x="${L - 8}" y="${y(9 - p) + 4}" text-anchor="end">${t}</text>`).join("");
+  const ref = `<line class="ref" x1="${L}" x2="${W}" y1="${y(4.5)}" y2="${y(4.5)}"/><text class="ax" x="${W}" y="${y(4.5) - 6}" text-anchor="end">top 4</text>`;
+  const bars = games.map((g, i) => {
+    const v = 9 - g.place;
+    const x = L + i * slot + (slot - bw) / 2;
+    const top = y(v), base = y(0);
+    const r = Math.min(4, (base - top) / 2);
+    const d = `M${x},${base}V${top + r}a${r},${r} 0 0 1 ${r},${-r}h${bw - 2 * r}a${r},${r} 0 0 1 ${r},${r}V${base}z`;
+    const tip = `${date(g.ts)} · ${g.hero_name} : ${ordinal(g.place)} place, ${g.wins} victoires sur ${g.wins + g.ties + g.losses} combats`;
+    const last = i === games.length - 1 ? `<text class="lbl" x="${x + bw / 2}" y="${top - 6}" text-anchor="middle">${ordinal(g.place)}</text>` : "";
+    return `<g><title>${esc(tip)}</title><rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${ph}"/><path class="bar${g.place > 4 ? " low" : ""}" d="${d}"/>${last}</g>`;
+  }).join("");
+  const first = `<text class="ax" x="${L}" y="${H - 6}">${date(games[0].ts).split(" ")[0]}</text>`;
+  const lastd = `<text class="ax" x="${W}" y="${H - 6}" text-anchor="end">${date(games[games.length - 1].ts).split(" ")[0]}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Places des ${games.length} dernières parties en solo">${ticks}${ref}${bars}${first}${lastd}</svg>`;
+}
+
+/** Calibration : victoires réelles selon la victoire prédite par le simulateur. */
+function calibChart(cal) {
+  const pts = (cal || []).map(([n, w], i) => ({ i, n, w })).filter((p) => p.n > 0);
+  if (!pts.length) return `<p class="empty-state">Les premiers combats arrivent avec ta prochaine partie.</p>`;
+  const W = 860, H = 300, L = 48, B = 30, T = 14, R = 14;
+  const x = (v) => L + v * (W - L - R), y = (v) => T + (1 - v) * (H - T - B);
+  const grid = [0, 0.5, 1].map((v) => `<line class="grid-line" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${pct(v)} %</text>`).join("");
+  const xt = [0, 0.5, 1].map((v) => `<text class="ax" x="${x(v)}" y="${H - 8}" text-anchor="middle">${pct(v)} %</text>`).join("");
+  const dots = pts.map((p) => {
+    const real = p.w / p.n;
+    return `<g><title>Prédit ${p.i * 10}–${p.i * 10 + 10} % : ${p.n} combat${p.n > 1 ? "s" : ""}, ${pct(real)} % gagnés</title><circle class="dot" cx="${x(p.i / 10 + 0.05)}" cy="${y(real)}" r="${Math.min(9, 4 + Math.sqrt(p.n))}"/></g>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Victoires réelles selon la victoire prédite">${grid}${xt}<line class="diag" x1="${x(0)}" y1="${y(0)}" x2="${x(1)}" y2="${y(1)}"/>${dots}</svg>
+    <p class="chart-note">Chaque point : les combats où le simulateur annonçait tant de victoire (en bas), et la part réellement gagnée (à gauche). Sur la diagonale, il voit juste ; au-dessus, il te sous-estime.</p>`;
+}
+
+function renderLab(st) {
+  const p = st.projections || {};
+  const lab = st.lab || {};
+  $("lab-sub").textContent = `${num(st.combats || 0)} combats et ${(st.games || []).length} parties appris, ${num(st.logs || 0)} journaux relus.`;
+  setHTML($("lab-tiles"), [
+    tile(st.accuracy != null ? `${pct(st.accuracy)}<small>%</small>` : "–", "de combats où l'issue la plus probable était la bonne", true),
+    tile(num(st.combats || 0), "combats appris"),
+    tile(st.net_active ? "actif" : `${Math.min(st.samples || 0, st.min_samples || 40)}<small>/${st.min_samples || 40}</small>`, st.net_active ? "réseau de neurones : corrige les estimations" : "réseau de neurones en apprentissage"),
+    tile(p.n ? `${pct(p.inside / p.n)}<small>%</small>` : "–", p.n ? `boards adverses dans la fourchette projetée (écart ×${fr(p.err, 2)})` : "projections pas encore vérifiées"),
+    tile(num(lab.games || 0), "parties simulées au labo"),
+    tile(num(st.tavern_effects || 0), "effets de cartes mesurés dans tes parties"),
+  ].join(""));
+  setHTML($("lab-calib"), calibChart(st.calibration));
+  const fc = last && (last.advice || []).find((a) => a.plugin === "lab" && a.key === "forecast");
+  setHTML($("lab-box"), `<div class="kv">
+      <span>Parties simulées (solo et Duo)</span><b>${num(lab.games || 0)}</b>
+      <span>État</span><b>${lab.enabled ? (lab.running ? "en cours" : "démarre bientôt") : "en pause"}</b>
+      ${fc ? `<span>Dernière place prévue (tour ${fc.data.turn})</span><b>${dec(fc.data.place)}${fc.data.duo ? "/4" : ""}</b>` : ""}
+    </div>
+    <p class="chart-note">Le labo joue des parties entières avec des bots qui suivent les règles du jeu et les effets mesurés dans tes parties. Il se recale tout seul sur les boards que tu croises, et sert à la place prévue affichée pendant la partie.</p>`);
+  setHTML($("ai-issues"), (st.issues || []).map((i) =>
+    `<li class="sev${i.severity}"><b>${esc(i.title)}</b>${i.count > 1 ? ` <small>×${i.count}</small>` : ""}<small class="sev">${SEVERITY[i.severity] || ""}</small><span>${esc(i.detail)}</span></li>`).join("")
+    || `<li><span>Rien à signaler.</span></li>`);
+  const more = st.issue_count > (st.issues || []).length ? `${st.issue_count} points au total. ` : "";
+  $("ai-report").textContent = st.report ? `${more}Rapport complet : ${st.report}` : "";
+  setHTML($("ai-unmodeled"), (st.unmodeled || []).map((u) => `<li><span>${esc(u.name)}</span><small>vue ${u.count} fois en combat</small></li>`).join("")
+    || `<li><span>Toutes les cartes croisées sont simulées.</span></li>`);
+}
 
 // --- Mises à jour -------------------------------------------------------------------
 async function checkUpdate() {

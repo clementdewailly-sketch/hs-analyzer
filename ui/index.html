@@ -42,146 +42,187 @@
   <symbol id="i-wind" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 8h10a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h7"/></g></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></g></symbol>
   <symbol id="i-swords" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l11 11M20 4L9 15M13 17l4 4M11 17l-4 4M15.5 13.5l3 3M8.5 13.5l-3 3"/></g></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><g fill="currentColor"><rect x="3" y="12" width="4" height="9" rx="1"/><rect x="10" y="7" width="4" height="14" rx="1"/><rect x="17" y="3" width="4" height="18" rx="1"/></g></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M9 2.5h6M10 2.5v6.2L4.6 18.4A2 2 0 0 0 6.4 21.5h11.2a2 2 0 0 0 1.8-3.1L14 8.7V2.5"/></g><path d="M7.2 15h9.6l2 3.6a1 1 0 0 1-.9 1.4H6.1a1 1 0 0 1-.9-1.4z" fill="currentColor"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9V3.5H9M15 3.5h5.5V9M20.5 15v5.5H15M9 20.5H3.5V15"/></g></symbol>
+  <symbol id="i-compress" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5V9H3.5M20.5 9H15V3.5M15 20.5V15h5.5M3.5 15H9v5.5"/></g></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M12 5C6.5 5 2.7 9.4 1.5 12c1.2 2.6 5 7 10.5 7s9.3-4.4 10.5-7C21.3 9.4 17.5 5 12 5zm0 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8z" fill="currentColor"/></symbol>
 </svg>
 
-<div id="update" class="banner" hidden>
-  <span id="update-text"></span>
-  <button id="update-btn" type="button">Installer et redémarrer</button>
+<div class="shell">
+  <nav class="rail" aria-label="Menu">
+    <svg class="rail-logo" aria-hidden="true"><use href="#i-blessing"/></svg>
+    <button class="nav on" type="button" data-view="live" aria-current="page"><svg aria-hidden="true"><use href="#i-swords"/></svg><span>Partie</span></button>
+    <button class="nav" type="button" data-view="progress"><svg aria-hidden="true"><use href="#i-chart"/></svg><span>Progrès</span></button>
+    <button class="nav" type="button" data-view="lab"><svg aria-hidden="true"><use href="#i-flask"/></svg><span>IA et labo</span></button>
+    <button class="nav" type="button" id="bob-open" aria-controls="bob" aria-expanded="false"><span class="bob-face" aria-hidden="true"><svg><use href="#i-blessing"/></svg></span><span>Bob</span></button>
+    <button class="nav" type="button" data-view="settings"><svg aria-hidden="true"><use href="#i-gear"/></svg><span>Réglages</span></button>
+    <button class="nav fs" type="button" id="fs-btn" title="Plein écran (F11)"><svg aria-hidden="true"><use href="#i-expand"/></svg><span>Plein écran</span></button>
+  </nav>
+
+  <div class="main">
+    <header class="top">
+      <h1 class="brand">Bob's <span>Blessing</span></h1>
+      <div class="facts" id="facts"></div>
+      <div id="update" class="update" hidden>
+        <span id="update-text"></span>
+        <button id="update-btn" type="button">Installer et redémarrer</button>
+      </div>
+      <div class="live" id="live"><i aria-hidden="true"></i><span id="status">Démarrage…</span></div>
+    </header>
+
+    <!-- Partie en cours -->
+    <section class="view live-view" id="view-live" aria-label="Partie en cours">
+      <section id="idle" class="closed" hidden>
+        <svg class="sign" aria-hidden="true"><use href="#i-blessing"/></svg>
+        <h2 id="idle-title">La taverne est calme</h2>
+        <p id="idle-text">Lance une partie de Battlegrounds : l'analyse démarre dès le choix du héros.</p>
+        <p class="idle-ai" id="idle-ai"></p>
+        <button type="button" class="ghost" data-goto="progress"><svg aria-hidden="true"><use href="#i-chart"/></svg>Voir tes progrès</button>
+      </section>
+
+      <aside id="lobby" class="lobby col" hidden>
+        <h2>Classement</h2>
+        <ol id="heroes"></ol>
+        <div class="lobby-foot">
+          <section class="panel" id="card-odds">
+            <h2>Probabilités</h2>
+            <ul class="odds" id="odds"></ul>
+          </section>
+          <section class="panel" id="card-history">
+          <h2>Combats de la partie</h2>
+          <div class="history" id="history"></div>
+            <p class="hint" id="accuracy"></p>
+          </section>
+        </div>
+      </aside>
+
+      <section id="stage" class="stage col" hidden aria-label="Plateau">
+        <div class="row" id="row-top">
+          <div class="row-head"><h2 id="top-title"></h2><div class="pills" id="top-pills"></div></div>
+          <div class="cards" id="top-board"></div>
+        </div>
+        <div class="seam" id="seam" aria-hidden="true"></div>
+        <div class="row" id="row-mine">
+          <div class="row-head"><h2 id="mine-title">Ton board</h2><div class="pills" id="me-pills"></div></div>
+          <div class="cards" id="my-board"></div>
+        </div>
+        <div class="row hand" id="row-hand">
+          <div class="row-head"><h2>Ta main</h2></div>
+          <div class="board" id="hand-board"></div>
+        </div>
+      </section>
+
+      <aside id="side" class="side col" hidden>
+        <section class="panel plan" id="card-heroes">
+          <h2>Héros proposés</h2>
+          <ul class="heroes-pick" id="heroes-pick"></ul>
+          <p class="hint">Ta place moyenne avec chaque héros, d'après tes parties enregistrées.</p>
+        </section>
+
+        <section class="panel plan" id="card-plan" aria-live="polite">
+          <h2 id="plan-title">Plan du tour</h2>
+          <ol class="steps" id="plan-steps"></ol>
+          <div class="plan-odds" id="plan-odds"></div>
+          <p class="bob-says" id="plan-bob" hidden></p>
+          <p class="hint" id="plan-sub"></p>
+        </section>
+
+        <section class="panel" id="card-fight" aria-live="polite">
+          <h2 id="fight-label">Dernier combat</h2>
+          <p class="card-title" id="fight-title"></p>
+          <div class="scale" id="fight-scale" role="img"></div>
+          <p class="hint" id="fight-ai"></p>
+          <div class="duo-order" id="fight-duo"></div>
+          <p class="outcome" id="fight-result"></p>
+          <p class="card-text" id="fight-text"></p>
+        </section>
+
+        <section class="panel" id="card-next">
+          <h2>Prochain combat</h2>
+          <div class="next-hero" id="next-hero"></div>
+          <div class="scale" id="next-scale" role="img"></div>
+          <ul class="scen" id="next-scen" aria-label="Selon sa progression depuis"></ul>
+          <p class="card-text" id="next-text"></p>
+          <div class="board mini" id="next-board"></div>
+        </section>
+
+
+        <section class="panel end" id="card-end">
+          <h2>Partie terminée</h2>
+          <p class="place" id="end-place"></p>
+          <p class="card-text" id="end-text"></p>
+          <div class="debrief" id="end-debrief"></div>
+        </section>
+
+        <div id="notes"></div>
+      </aside>
+    </section>
+
+    <!-- Progrès du joueur -->
+    <section class="view page" id="view-progress" hidden aria-labelledby="progress-title">
+      <div class="page-head">
+        <h2 id="progress-title">Tes progrès</h2>
+        <p class="hint" id="progress-sub"></p>
+      </div>
+      <div class="tiles" id="progress-tiles"></div>
+      <div class="grid">
+        <section class="panel span8"><h2>Tes places, partie après partie</h2><div id="progress-chart" class="chart"></div></section>
+        <section class="panel span4"><h2>Par héros</h2><div id="progress-heroes"></div></section>
+        <section class="panel span8"><h2>Dernières parties</h2><div id="progress-games"></div></section>
+        <section class="panel span4"><h2>Par type joué</h2><div id="progress-races"></div><h2 class="sub">Le conseiller et toi</h2><div id="progress-advice"></div></section>
+      </div>
+    </section>
+
+    <!-- IA locale et labo -->
+    <section class="view page" id="view-lab" hidden aria-labelledby="lab-title">
+      <div class="page-head">
+        <h2 id="lab-title">Ce que Bob et le labo ont appris</h2>
+        <p class="hint" id="lab-sub"></p>
+      </div>
+      <div class="tiles" id="lab-tiles"></div>
+      <div class="grid">
+        <section class="panel span6"><h2>Le simulateur face à la réalité</h2><div id="lab-calib" class="chart"></div></section>
+        <section class="panel span6"><h2>Le labo</h2><div id="lab-box"></div>
+          <div class="field">
+            <label class="check"><input type="checkbox" id="lab-on"> Simuler des parties en arrière-plan</label>
+            <span id="lab-status" class="hint" role="status"></span>
+          </div>
+        </section>
+        <section class="panel span7"><h2>Ce que Bob surveille</h2><ul class="issues" id="ai-issues"></ul><p class="hint" id="ai-report"></p></section>
+        <section class="panel span5"><h2>Cartes pas encore simulées</h2><ul class="unmodeled" id="ai-unmodeled"></ul></section>
+      </div>
+    </section>
+
+    <!-- Réglages -->
+    <section class="view page" id="view-settings" hidden aria-labelledby="settings-title">
+      <div class="page-head"><h2 id="settings-title">Réglages</h2></div>
+      <div class="settings panel">
+        <label for="hs-dir">Dossier d'installation de Hearthstone</label>
+        <p class="hint">À renseigner seulement si l'analyseur ne trouve pas le jeu. Exemple : <code>D:\Jeux\Hearthstone</code></p>
+        <div class="field">
+          <input id="hs-dir" type="text" spellcheck="false" placeholder="Détection automatique">
+          <button id="hs-dir-save" type="button">Enregistrer</button>
+        </div>
+        <p id="hs-dir-result" class="hint" role="status"></p>
+        <label for="bob-model">Modèle de Bob (Ollama)</label>
+        <p class="hint">Qwen3 8B (environ 5 Go) va bien sur la plupart des cartes graphiques. Mistral Small 3.2 24B parle mieux français mais demande environ 14 Go de mémoire vidéo.</p>
+        <div class="field">
+          <select id="bob-model">
+            <option value="qwen3:8b">Qwen3 8B, rapide (recommandé)</option>
+            <option value="mistral-small3.2:24b">Mistral Small 3.2 24B, meilleur français</option>
+          </select>
+          <label class="check"><input type="checkbox" id="bob-comments"> Bob commente chaque tour</label>
+          <button id="bob-save" type="button">Enregistrer</button>
+        </div>
+        <label>Affichage</label>
+        <p class="hint">Le plein écran cache la barre des tâches : tout tient sur un écran. Touche F11 pour entrer ou sortir.</p>
+        <div class="field"><button id="fs-btn2" type="button" class="ghost"><svg aria-hidden="true"><use href="#i-expand"/></svg>Passer en plein écran</button></div>
+        <p class="hint">Version <span id="version"></span></p>
+      </div>
+    </section>
+  </div>
 </div>
-
-<header class="top">
-  <div class="brand">
-    <svg class="logo" aria-hidden="true"><use href="#i-blessing"/></svg>
-    <h1>Bob's <span>Blessing</span></h1>
-  </div>
-  <div class="facts" id="facts"></div>
-  <div class="live" id="live"><i aria-hidden="true"></i><span id="status">Démarrage…</span></div>
-  <button id="settings-btn" class="ghost" type="button" aria-expanded="false" aria-controls="settings">
-    <svg aria-hidden="true"><use href="#i-gear"/></svg>Réglages
-  </button>
-</header>
-
-<section id="settings" class="settings" hidden>
-  <label for="hs-dir">Dossier d'installation de Hearthstone</label>
-  <p class="hint">À renseigner seulement si l'analyseur ne trouve pas le jeu. Exemple : <code>D:\Jeux\Hearthstone</code></p>
-  <div class="field">
-    <input id="hs-dir" type="text" spellcheck="false" placeholder="Détection automatique">
-    <button id="hs-dir-save" type="button">Enregistrer</button>
-  </div>
-  <p id="hs-dir-result" class="hint" role="status"></p>
-  <label for="bob-model">Modèle de Bob (Ollama)</label>
-  <p class="hint">Qwen3 8B (environ 5 Go) va bien sur la plupart des cartes graphiques. Mistral Small 3.2 24B parle mieux français mais demande environ 14 Go de mémoire vidéo.</p>
-  <div class="field">
-    <select id="bob-model">
-      <option value="qwen3:8b">Qwen3 8B, rapide (recommandé)</option>
-      <option value="mistral-small3.2:24b">Mistral Small 3.2 24B, meilleur français</option>
-    </select>
-    <label class="check"><input type="checkbox" id="bob-comments"> Bob commente chaque tour</label>
-    <button id="bob-save" type="button">Enregistrer</button>
-  </div>
-  <label for="lab-on">Labo de Bob</label>
-  <p class="hint">Simule des parties en arrière-plan, calées sur les tiennes, pour t'afficher une place prévue pendant la partie. Il tourne doucement mais utilise un peu de processeur.</p>
-  <div class="field">
-    <label class="check"><input type="checkbox" id="lab-on"> Simuler des parties en arrière-plan</label>
-    <span id="lab-status" class="hint" role="status"></span>
-  </div>
-  <p class="hint">Version <span id="version"></span></p>
-</section>
-
-<main id="app">
-  <section id="idle" class="closed" hidden>
-    <svg class="sign" aria-hidden="true"><use href="#i-blessing"/></svg>
-    <h2 id="idle-title">La taverne est calme</h2>
-    <p id="idle-text">Lance une partie de Battlegrounds : l'analyse démarre dès le choix du héros.</p>
-    <p class="idle-ai" id="idle-ai"></p>
-  </section>
-
-  <aside id="lobby" class="lobby" hidden>
-    <h2>Classement</h2>
-    <ol id="heroes"></ol>
-  </aside>
-
-  <section id="stage" class="stage" hidden aria-label="Plateau">
-    <div class="row" id="row-top">
-      <div class="row-head"><h2 id="top-title"></h2><div class="pills" id="top-pills"></div></div>
-      <div class="board" id="top-board"></div>
-    </div>
-    <div class="seam" id="seam" aria-hidden="true"></div>
-    <div class="row" id="row-mine">
-      <div class="row-head"><h2 id="mine-title">Ton board</h2><div class="pills" id="me-pills"></div></div>
-      <div class="board" id="my-board"></div>
-    </div>
-    <div class="row hand" id="row-hand">
-      <div class="row-head"><h2>Ta main</h2></div>
-      <div class="board" id="hand-board"></div>
-    </div>
-  </section>
-
-  <aside id="side" class="side" hidden>
-    <section class="card plan" id="card-heroes">
-      <h2>Héros proposés</h2>
-      <ul class="heroes-pick" id="heroes-pick"></ul>
-      <p class="hint">Ta place moyenne avec chaque héros, d'après tes parties enregistrées.</p>
-    </section>
-
-    <section class="card plan" id="card-plan" aria-live="polite">
-      <h2 id="plan-title">Plan du tour</h2>
-      <ol class="steps" id="plan-steps"></ol>
-      <div class="plan-odds" id="plan-odds"></div>
-      <p class="bob-says" id="plan-bob" hidden></p>
-      <p class="hint" id="plan-sub"></p>
-    </section>
-
-    <section class="card" id="card-fight" aria-live="polite">
-      <h2 id="fight-label">Dernier combat</h2>
-      <p class="card-title" id="fight-title"></p>
-      <div class="scale" id="fight-scale" role="img"></div>
-      <p class="hint" id="fight-ai"></p>
-      <div class="duo-order" id="fight-duo"></div>
-      <p class="outcome" id="fight-result"></p>
-      <p class="card-text" id="fight-text"></p>
-    </section>
-
-    <section class="card" id="card-next">
-      <h2>Prochain combat</h2>
-      <div class="next-hero" id="next-hero"></div>
-      <div class="scale" id="next-scale" role="img"></div>
-      <ul class="scen" id="next-scen" aria-label="Selon sa progression depuis"></ul>
-      <p class="card-text" id="next-text"></p>
-      <div class="board mini" id="next-board"></div>
-    </section>
-
-    <section class="card" id="card-odds">
-      <h2>Probabilités</h2>
-      <ul class="odds" id="odds"></ul>
-    </section>
-
-    <section class="card end" id="card-end">
-      <h2>Partie terminée</h2>
-      <p class="place" id="end-place"></p>
-      <p class="card-text" id="end-text"></p>
-      <div class="debrief" id="end-debrief"></div>
-    </section>
-
-    <section class="card" id="card-history">
-      <h2>Combats de la partie</h2>
-      <div class="history" id="history"></div>
-      <p class="hint" id="accuracy"></p>
-    </section>
-
-    <section class="card" id="card-ai">
-      <h2>Ce que Bob a appris <span class="hint">IA locale</span></h2>
-      <p class="card-text" id="ai-status"></p>
-      <ul class="issues" id="ai-issues"></ul>
-      <p class="hint" id="ai-report"></p>
-    </section>
-
-    <div id="notes"></div>
-  </aside>
-</main>
-<button id="bob-open" class="bob-fab" type="button" aria-controls="bob" aria-expanded="false">
-  <span class="bob-face" aria-hidden="true"><svg><use href="#i-blessing"/></svg></span><span>Demander à Bob</span>
-</button>
 
 <aside id="bob" class="bob" hidden aria-label="Discussion avec Bob">
   <header>

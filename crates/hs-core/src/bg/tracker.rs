@@ -158,10 +158,17 @@ impl BgTracker {
             0 => db.tech_level(&e.card_id) as i64,
             t => t,
         };
+        let sdn = [
+            e.int("TAG_SCRIPT_DATA_NUM_1") as i32,
+            e.int("TAG_SCRIPT_DATA_NUM_2") as i32,
+            e.int("TAG_SCRIPT_DATA_NUM_3") as i32,
+            e.int("TAG_SCRIPT_DATA_NUM_4") as i32,
+        ];
         MinionView {
             id: e.id,
             card_id: e.card_id.clone(),
             name: db.name(&e.card_id),
+            text: db.display_text(&e.card_id, sdn),
             atk: e.int("ATK") as i32,
             hp: (e.int("HEALTH") - e.int("DAMAGE")) as i32,
             tier: tier as i32,
@@ -183,12 +190,7 @@ impl BgTracker {
             races,
             special: SPECIAL_TAGS.iter().copied().filter(|t| e.flag(t)).collect(),
             art: db.art(&e.card_id),
-            sdn: [
-                e.int("TAG_SCRIPT_DATA_NUM_1") as i32,
-                e.int("TAG_SCRIPT_DATA_NUM_2") as i32,
-                e.int("TAG_SCRIPT_DATA_NUM_3") as i32,
-                e.int("TAG_SCRIPT_DATA_NUM_4") as i32,
-            ],
+            sdn,
             rally: e.flag("BACON_RALLY"),
             cost: if e.tags.contains_key("COST") { e.int("COST") as i32 } else { 3 },
             refs: db.refs(&e.card_id),
@@ -270,7 +272,13 @@ impl BgTracker {
                     "MINION" => offers.push(e),
                     "BATTLEGROUND_SPELL" => {
                         spells.push(db.name(&e.card_id));
-                        spell_offers.push(super::view::SpellOffer { card_id: e.card_id.clone(), name: db.name(&e.card_id), cost: e.int("COST") });
+                        spell_offers.push(super::view::SpellOffer {
+                            card_id: e.card_id.clone(),
+                            name: db.name(&e.card_id),
+                            cost: e.int("COST"),
+                            art: db.art(&e.card_id),
+                            text: db.display_text(&e.card_id, [e.int("TAG_SCRIPT_DATA_NUM_1") as i32, e.int("TAG_SCRIPT_DATA_NUM_2") as i32, 0, 0]),
+                        });
                     }
                     _ => {}
                 }

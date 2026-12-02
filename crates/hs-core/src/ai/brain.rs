@@ -68,6 +68,12 @@ pub struct GameStat {
     pub losses: u32,
     /// Type dominant du board final
     pub main_race: String,
+    /// Débrief : tours au niveau du conseil, tours analysés
+    #[serde(default)]
+    pub advice: (u32, u32),
+    /// Place prévue par le labo au dernier combat
+    #[serde(default)]
+    pub forecast: Option<f64>,
 }
 
 /// Le conseiller a-t-il été suivi, et avec quel résultat ?
@@ -447,6 +453,35 @@ impl Brain {
         let mut v: Vec<(&String, &CardStat)> = self.cards.iter().filter(|(_, c)| c.seen >= 4 && c.surprises as f64 / c.seen as f64 >= 0.25).collect();
         v.sort_by(|a, b| (b.1.surprises as f64 / b.1.seen as f64).total_cmp(&(a.1.surprises as f64 / a.1.seen as f64)));
         v
+    }
+
+    /// Tout ce que l'écran « Progrès » montre : parties, conseils suivis, fiabilité de l'IA.
+    pub fn progress(&self) -> Value {
+        let mut issues: Vec<&Issue> = self.issues.iter().collect();
+        issues.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.count.cmp(&a.count)).then(b.last_ts.cmp(&a.last_ts)));
+        let mut unmodeled: Vec<(&String, &(String, u32))> = self.unmodeled.iter().collect();
+        unmodeled.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        let p = &self.projections;
+        json!({
+            "games": self.games,
+            "plans": self.plans,
+            "combats": self.combats,
+            "accuracy": self.accuracy(),
+            "brier": (self.combats > 0).then(|| self.sim_brier / self.combats as f64),
+            "calibration": self.calibration,
+            "net_active": self.net_better,
+            "samples": self.samples.len(),
+            "min_samples": MIN_SAMPLES,
+            "net_logloss": self.net_logloss,
+            "sim_logloss": self.sim_logloss,
+            "projections": { "n": p.n, "inside": p.inside, "err": (p.n > 0).then(|| (p.log_err / p.n as f64).exp()), "old_err": (p.n > 0).then(|| (p.old_log_err / p.n as f64).exp()) },
+            "tavern_effects": self.tavern.0.len(),
+            "logs": self.processed_logs.len(),
+            "issues": issues.iter().take(12).map(|i| json!({ "title": i.title, "detail": i.detail, "severity": i.severity, "count": i.count, "kind": i.kind })).collect::<Vec<_>>(),
+            "issue_count": self.issues.len(),
+            "unmodeled": unmodeled.iter().take(10).map(|(_, (n, c))| json!({ "name": n, "count": c })).collect::<Vec<_>>(),
+            "report": self.dir.as_ref().map(|d| d.join("rapport.md").display().to_string()),
+        })
     }
 
     /// Résumé court pour l'interface.

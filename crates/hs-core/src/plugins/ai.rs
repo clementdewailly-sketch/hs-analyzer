@@ -206,6 +206,10 @@ impl Plugin for Ai {
                     ties: count(Outcome::Tie),
                     losses: count(Outcome::Loss),
                     main_race: main_race(&st.board),
+                    advice: ctx.get("tavern", "debrief").map_or((0, 0), |d| {
+                        (d.data["followed"].as_u64().unwrap_or(0) as u32, d.data["total"].as_u64().unwrap_or(0) as u32)
+                    }),
+                    forecast: ctx.get("lab", "forecast").and_then(|f| f.data["place"].as_f64()),
                 };
                 self.brain.lock().unwrap_or_else(|e| e.into_inner()).observe_game(g);
                 self.save();
