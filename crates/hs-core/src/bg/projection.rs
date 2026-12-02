@@ -15,21 +15,32 @@ use rand::SeedableRng;
 use serde::{Deserialize, Serialize};
 
 use crate::bg::pool::{Odds, Pool};
+use crate::bg::prior::{PRIOR as PRIOR_TABLE, PRIOR_QS};
 use crate::bg::view::KnownBoard;
 use crate::sim::{Effects, Minion};
 
 const MAX_BOARD: usize = 7;
 
-/// Stats moyennes par serviteur d'un board adverse typique, par tour (valeurs de départ).
-const PRIOR_MEDIAN: [f64; 16] = [5.0, 5.0, 5.5, 6.0, 7.0, 8.5, 10.5, 14.0, 20.0, 28.0, 38.0, 50.0, 65.0, 85.0, 110.0, 140.0];
-/// Nombre de serviteurs typique par tour
-const PRIOR_SIZE: [f64; 16] = [1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0];
 /// Poids des valeurs de départ face aux observations (en nombre d'observations)
-const PRIOR: f64 = 8.0;
+const PRIOR: f64 = 15.0;
 /// Observations gardées par tour
 const KEEP: usize = 300;
-/// Part de l'avance (ou du retard) d'un joueur qu'il garde d'un tour sur l'autre
-pub const PERSIST: f64 = 0.8;
+/// Réglages des projections (calés au labo, vérifiés sur les vraies parties).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Params {
+    /// Part de l'avance (ou du retard) d'un joueur qu'il garde d'un tour sur l'autre
+    pub persist: f64,
+    /// Effet d'un combat de plus dans la série (sans défaite ou de défaites)
+    pub streak: f64,
+    /// Effet d'un triple réalisé depuis
+    pub triple: f64,
+    /// Quantiles des boards typiques pour les scénarios peu avancé / normal / très avancé
+    pub q: [f64; 3],
+}
+
+/// Calés au labo (persistance 0,9 et série 0,03 donnent l'écart le plus faible ; un triple se voit
+/// déjà dans les stats du board, l'ajouter en plus n'améliore rien).
+pub const PARAMS: Params = Params { persist: 0.9, streak: 0.03, triple: 0.0, q: [0.15, 0.5, 0.9] };
 
 fn turn_idx(turn: i64) -> usize {
     turn.clamp(0, 15) as usize
@@ -55,9 +66,7 @@ impl Growth {
     /// Quantile des stats moyennes par serviteur à ce tour (q dans 0..1).
     pub fn quantile(&self, turn: i64, q: f64) -> f64 {
         let t = turn_idx(turn);
-        // Queue lourde : les boards qui « scalent » s'envolent en fin de partie.
-        let spread = 1.0 + if q > 0.5 { (q - 0.5) * (1.4 + t as f64 * 0.12) } else { (q - 0.5) * 0.9 };
-        let prior = PRIOR_MEDIAN[t] * spread.max(0.3);
+        let prior = prior_quantile(t, q);
         let Some(v) = self.avg.get(t).filter(|v| !v.is_empty()) else { return prior };
         let mut v = v.clone();
         v.sort_by(f32::total_cmp);
@@ -68,10 +77,10 @@ impl Growth {
 
     pub fn typical_size(&self, turn: i64) -> f64 {
         let t = turn_idx(turn);
-        let Some(v) = self.size.get(t).filter(|v| !v.is_empty()) else { return PRIOR_SIZE[t] };
+        let Some(v) = self.size.get(t).filter(|v| !v.is_empty()) else { return PRIOR_TABLE[t].1 };
         let n = v.len() as f64;
         let mean = v.iter().map(|x| *x as f64).sum::<f64>() / n;
-        (PRIOR_SIZE[t] * PRIOR + mean * n) / (PRIOR + n)
+        (PRIOR_TABLE[t].1 * PRIOR + mean * n) / (PRIOR + n)
     }
 
     pub fn observe(&mut self, turn: i64, board: &[crate::bg::MinionView]) {
@@ -87,6 +96,15 @@ impl Growth {
             self.size[t].remove(0);
         }
     }
+}
+
+/// Quantile d'un board typique selon le labo (interpolé entre les quantiles connus).
+fn prior_quantile(t: usize, q: f64) -> f64 {
+    let (v, _) = &PRIOR_TABLE[t];
+    let q = q.clamp(PRIOR_QS[0], PRIOR_QS[4]);
+    let i = PRIOR_QS.windows(2).position(|w| q <= w[1]).unwrap_or(3);
+    let f = (q - PRIOR_QS[i]) / (PRIOR_QS[i + 1] - PRIOR_QS[i]);
+    v[i] + f * (v[i + 1] - v[i])
 }
 
 static GROWTH: RwLock<Growth> = RwLock::new(Growth { avg: Vec::new(), size: Vec::new() });
@@ -149,10 +167,11 @@ pub struct ScenarioView {
 
 /// Les trois scénarios (ou le board tel quel s'il vient d'être vu).
 pub fn project(kb: &KnownBoard, now: &Now, odds: &Odds, pool: &Pool, fx: &Effects, seed: u64) -> Vec<Scenario> {
-    project_with(&growth(), kb, now, odds, pool, fx, seed)
+    project_with(&growth(), &PARAMS, kb, now, odds, pool, fx, seed)
 }
 
-pub fn project_with(gr: &Growth, kb: &KnownBoard, now: &Now, odds: &Odds, pool: &Pool, fx: &Effects, seed: u64) -> Vec<Scenario> {
+#[allow(clippy::too_many_arguments)]
+pub fn project_with(gr: &Growth, pr: &Params, kb: &KnownBoard, now: &Now, odds: &Odds, pool: &Pool, fx: &Effects, seed: u64) -> Vec<Scenario> {
     let seen: Vec<Minion> = kb.board.iter().map(|m| m.to_sim(fx)).collect();
     let age = (now.turn - kb.turn).max(0);
     if age == 0 || seen.is_empty() {
@@ -160,10 +179,10 @@ pub fn project_with(gr: &Growth, kb: &KnownBoard, now: &Now, odds: &Odds, pool: 
     }
     // Avance du joueur sur un board typique quand on l'a vu, qui s'estompe avec le temps.
     let then = avg_stats(&kb.board) / gr.quantile(kb.turn, 0.5).max(1.0);
-    let edge = then.clamp(0.3, 6.0).powf(PERSIST.powi(age as i32));
-    let streak = 1.0 + 0.05 * now.streak.clamp(-4, 4) as f64;
+    let edge = then.clamp(0.3, 6.0).powf(pr.persist.powi(age as i32));
+    let streak = 1.0 + pr.streak * now.streak.clamp(-4, 4) as f64;
     let new_triples = (now.triples - kb.triples).max(0) as usize;
-    let boost = edge * streak * (1.0 + 0.06 * new_triples as f64);
+    let boost = edge * streak * (1.0 + pr.triple * new_triples as f64);
     // Types joués : ceux qui reviennent au moins deux fois, sinon tous ceux du board.
     let mut counts = [0u32; 16];
     for m in &seen {
@@ -179,9 +198,9 @@ pub fn project_with(gr: &Growth, kb: &KnownBoard, now: &Now, odds: &Odds, pool: 
     let typical = gr.typical_size(now.turn).round() as usize;
     let grow = |n: usize| n.max(seen.len()).min(MAX_BOARD);
     let plans: [(&str, f64, f64, usize, usize); 3] = [
-        ("prudent", 0.25, 0.15, grow(seen.len() + (age as usize).div_ceil(2)).min(grow(typical)), 0),
-        ("médian", 0.5, 0.5, grow(typical), new_triples),
-        ("fort", 0.25, 0.9, MAX_BOARD, new_triples + usize::from(age >= 2)),
+        ("prudent", 0.25, pr.q[0], grow(seen.len() + (age as usize).div_ceil(2)).min(grow(typical)), 0),
+        ("médian", 0.5, pr.q[1], grow(typical), new_triples),
+        ("fort", 0.25, pr.q[2], MAX_BOARD, new_triples + usize::from(age >= 2)),
     ];
     plans
         .iter()

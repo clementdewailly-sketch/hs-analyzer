@@ -5,6 +5,7 @@ pub mod ai;
 pub mod bg;
 pub mod carddb;
 pub mod engine;
+pub mod lab;
 pub mod logfiles;
 pub mod plugins;
 pub mod powerlog;

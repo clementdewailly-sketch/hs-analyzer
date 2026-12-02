@@ -1,0 +1,509 @@
+//! Le labo : des parties complètes de Battlegrounds (8 joueurs) jouées par des bots, pour
+//! entraîner l'IA et vérifier les projections sur des parties dont on connaît tout.
+//!
+//! Ce qui est fidèle au jeu : pool partagé (copies par niveau), boutique par niveau, or par tour,
+//! coûts de niveau dégressifs, achats / ventes / relances, triples (doré + découverte du niveau
+//! au-dessus), appariements sans revoir le même adversaire, fantôme quand le nombre est impair,
+//! combats complets du simulateur, dégâts plafonnés comme en solo (5, 10, 15 puis sans plafond).
+//!
+//! Ce qui est modélisé globalement : tout ce qui fait grandir un board hors combat (cris de guerre,
+//! effets de fin de tour, sorts de taverne, pouvoirs héroïques, gemmes…). Chaque tour, un « budget
+//! de stats » est réparti sur le board ; il est calé pour que les boards du labo ressemblent à ceux
+//! observés dans les vraies parties (`calibrate`).
+
+use std::collections::HashMap;
+
+use rand::rngs::SmallRng;
+use rand::seq::SliceRandom;
+use rand::{Rng, SeedableRng};
+use serde::Serialize;
+
+use crate::bg::pool::{Odds, Pool, SHOP_SIZE};
+use crate::sim::{simulate, Effects, Minion, Side};
+
+/// Coût pour passer au niveau t (avant réduction de 1 par tour)
+pub const UP_COST: [i32; 7] = [0, 0, 5, 7, 8, 11, 10];
+pub const MAX_ROUNDS: usize = 30;
+const ALL: u16 = 1 << 11;
+
+/// Plafond de dégâts d'un combat en solo (observé dans les journaux : 5 aux trois premiers
+/// combats, 10 jusqu'au 7e, 15 ensuite, retiré vers le 10e).
+pub fn damage_cap(round: usize) -> i32 {
+    match round {
+        1..=3 => 5,
+        4..=7 => 10,
+        8..=9 => 15,
+        _ => 0,
+    }
+}
+
+/// Façon de jouer d'un bot : tour visé pour chaque niveau, goût pour la relance, et part du
+/// budget de stats qu'il obtient (les joueurs qui « scalent » bien ou mal).
+#[derive(Clone, Debug, Serialize)]
+pub struct Style {
+    pub name: &'static str,
+    /// curve[t] = tour à partir duquel il veut le niveau t
+    pub curve: [usize; 7],
+    pub reroll: f64,
+}
+
+pub const STYLES: [Style; 4] = [
+    Style { name: "standard", curve: [0, 0, 2, 4, 6, 10, 13], reroll: 0.5 },
+    Style { name: "rapide", curve: [0, 0, 2, 4, 5, 8, 10], reroll: 0.3 },
+    Style { name: "tempo", curve: [0, 0, 3, 5, 7, 11, 14], reroll: 0.8 },
+    Style { name: "reroll", curve: [0, 0, 2, 5, 7, 12, 15], reroll: 1.0 },
+];
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+pub struct Config {
+    pub players: usize,
+    /// Budget de stats par board et par tour (index = tour)
+    pub scaling: Vec<f64>,
+    /// Dispersion (log) du talent de « scaling » entre joueurs
+    pub spread: f64,
+    /// Variation du talent d'un tour à l'autre (cartes clés trouvées ou non, triples…)
+    #[serde(default)]
+    pub drift: f64,
+    /// Rendement d'un niveau de taverne d'avance sur le lobby (meilleures cartes pour grandir)
+    #[serde(default = "one")]
+    pub tier_yield: f64,
+    /// Décalage des courbes de niveau des styles (en tours, pour coller aux vrais lobbys)
+    pub curve_shift: i32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        // Point de départ avant calibrage : de quoi suivre à peu près une partie moyenne.
+        let scaling = (0..=MAX_ROUNDS).map(|r| 1.5 * (1.32f64).powi(r as i32)).collect();
+        Config { players: 8, scaling, spread: 0.45, drift: 0.0, tier_yield: 1.0, curve_shift: 0 }
+    }
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// Niveau moyen des joueurs encore en vie, par tour, dans les vrais lobbys solo.
+const TIER_REF: [f64; 16] = [1.0, 1.0, 1.8, 1.8, 2.2, 2.6, 2.9, 3.3, 4.0, 4.4, 4.4, 4.5, 4.5, 4.6, 4.7, 4.8];
+
+#[derive(Clone, Debug)]
+pub struct Bot {
+    pub pid: usize,
+    pub style: usize,
+    pub curve: [usize; 7],
+    pub talent: f64,
+    pub hp: i32,
+    pub tier: i32,
+    pub up_cost: i32,
+    pub board: Vec<Minion>,
+    pub focus: u16,
+    pub alive: bool,
+    pub streak: i32,
+    pub triples: i32,
+    pub placement: usize,
+    pub last_opp: Option<usize>,
+}
+
+/// Un joueur au moment d'un combat.
+#[derive(Clone, Debug, Serialize)]
+pub struct Record {
+    pub game: u64,
+    pub round: usize,
+    pub pid: usize,
+    pub style: &'static str,
+    pub talent: f64,
+    pub tier: i32,
+    pub hp: i32,
+    pub size: usize,
+    pub stats: i32,
+    pub avg: f64,
+    pub golden: usize,
+    pub triples: i32,
+    pub streak: i32,
+    pub focus_count: usize,
+    pub alive: usize,
+    pub opp: Option<usize>,
+    /// 1 victoire, 0,5 égalité, 0 défaite
+    pub result: f64,
+    pub damage_taken: i32,
+    pub placement: usize,
+    #[serde(skip)]
+    pub board: Vec<Minion>,
+}
+
+pub struct GameLog {
+    pub records: Vec<Record>,
+    pub rounds: usize,
+}
+
+fn keyword_value(m: &Minion) -> f64 {
+    let s = (m.atk + m.hp) as f64;
+    let mut v = 0.0;
+    if m.divine_shield {
+        v += 2.0 + 0.5 * m.atk as f64;
+    }
+    if m.taunt {
+        v += 1.0;
+    }
+    if m.venomous || m.poisonous {
+        v += 4.0;
+    }
+    if m.reborn {
+        v += s / 3.0;
+    }
+    if m.windfury > 0 {
+        v += 0.5 * m.atk as f64;
+    }
+    if m.cleave {
+        v += 0.5 * m.atk as f64;
+    }
+    v
+}
+
+/// Ce que vaut un serviteur pour un bot : stats, mots-clés, niveau (proxy de la puissance de
+/// l'effet), et cohérence avec son type.
+fn value(m: &Minion, focus: u16) -> f64 {
+    let mut v = (m.atk + m.hp) as f64 + keyword_value(m) + 2.5 * m.tier as f64;
+    if focus != 0 && (m.races & focus != 0 || m.races & ALL != 0) {
+        v += 4.0 + m.tier as f64;
+    }
+    if m.golden {
+        v += 6.0;
+    }
+    v
+}
+
+pub struct Arena<'a> {
+    pub cfg: Config,
+    pub pool: &'a Pool,
+    pub fx: &'a Effects,
+}
+
+impl<'a> Arena<'a> {
+    pub fn new(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Self {
+        Arena { cfg, pool, fx }
+    }
+
+    /// Une partie complète.
+    pub fn play(&self, game: u64) -> GameLog {
+        let mut rng = SmallRng::seed_from_u64(game.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        // 5 types dans le lobby parmi ceux du pool
+        let mut races: Vec<u16> = (0..11).map(|b| 1u16 << b).filter(|r| self.pool_races() & r != 0).collect();
+        races.shuffle(&mut rng);
+        let lobby = races.iter().take(5).fold(0, |a, r| a | r);
+        let mut taken: HashMap<String, u32> = HashMap::new();
+        let mut bots: Vec<Bot> = (0..self.cfg.players)
+            .map(|pid| {
+                let style = rng.gen_range(0..STYLES.len());
+                let mut curve = STYLES[style].curve;
+                for c in curve.iter_mut().skip(3) {
+                    *c = (*c as i32 + self.cfg.curve_shift + rng.gen_range(-1..=1)).max(2) as usize;
+                }
+                let talent = (self.cfg.spread * gauss(&mut rng)).exp();
+                Bot {
+                    pid,
+                    style,
+                    curve,
+                    talent,
+                    hp: 30 + rng.gen_range(8..=18),
+                    tier: 1,
+                    up_cost: UP_COST[2] + 1,
+                    board: Vec::new(),
+                    focus: 0,
+                    alive: true,
+                    streak: 0,
+                    triples: 0,
+                    placement: 0,
+                    last_opp: None,
+                }
+            })
+            .collect();
+        let mut records: Vec<Record> = Vec::new();
+        let mut ghost: Option<Bot> = None;
+        let mut round = 0;
+        while bots.iter().filter(|b| b.alive).count() > 1 && round < MAX_ROUNDS {
+            round += 1;
+            for b in bots.iter_mut().filter(|b| b.alive) {
+                self.recruit(b, round, lobby, &mut taken, &mut rng);
+            }
+            // Appariements : on évite de retomber sur le dernier adversaire.
+            let mut alive: Vec<usize> = bots.iter().filter(|b| b.alive).map(|b| b.pid).collect();
+            alive.shuffle(&mut rng);
+            let mut pairs: Vec<(usize, Option<usize>)> = Vec::new();
+            while let Some(a) = alive.pop() {
+                let pick = alive.iter().position(|o| bots[a].last_opp != Some(*o)).or(if alive.is_empty() { None } else { Some(0) });
+                match pick {
+                    Some(i) => pairs.push((a, Some(alive.remove(i)))),
+                    None => pairs.push((a, None)),
+                }
+            }
+            let n_alive = bots.iter().filter(|b| b.alive).count();
+            for (a, b) in pairs {
+                let side = |x: &Bot| Side { board: x.board.clone(), tier: x.tier, hero_hp: x.hp.max(1), turn: round as i32, ..Default::default() };
+                let sa = side(&bots[a]);
+                let sb = match b {
+                    Some(b) => side(&bots[b]),
+                    None => match &ghost {
+                        Some(g) => side(g),
+                        None => Side { tier: 1, hero_hp: 1, ..Default::default() },
+                    },
+                };
+                let r = simulate(&sa, &sb, self.fx, 1, damage_cap(round), Some(rng.gen()));
+                let (res_a, dmg_a, dmg_b) = if r.win > 0.5 {
+                    (1.0, 0, r.avg_damage_dealt.round() as i32)
+                } else if r.loss > 0.5 {
+                    (0.0, r.avg_damage_taken.round() as i32, 0)
+                } else {
+                    (0.5, 0, 0)
+                };
+                let mut push = |me: &Bot, opp: Option<usize>, result: f64, taken_dmg: i32| {
+                    let focus_count = me.board.iter().filter(|m| me.focus != 0 && m.races & (me.focus | ALL) != 0).count();
+                    let stats: i32 = me.board.iter().map(|m| m.atk + m.hp).sum();
+                    records.push(Record {
+                        game,
+                        round,
+                        pid: me.pid,
+                        style: STYLES[me.style].name,
+                        talent: me.talent,
+                        tier: me.tier,
+                        hp: me.hp,
+                        size: me.board.len(),
+                        stats,
+                        avg: if me.board.is_empty() { 0.0 } else { stats as f64 / me.board.len() as f64 },
+                        golden: me.board.iter().filter(|m| m.golden).count(),
+                        triples: me.triples,
+                        streak: me.streak,
+                        focus_count,
+                        alive: n_alive,
+                        opp,
+                        result,
+                        damage_taken: taken_dmg,
+                        placement: 0,
+                        board: me.board.clone(),
+                    });
+                };
+                push(&bots[a], b, res_a, dmg_a);
+                if let Some(b) = b {
+                    push(&bots[b], Some(a), 1.0 - res_a, dmg_b);
+                }
+                let hit = |x: &mut Bot, d: i32, res: f64, opp: Option<usize>| {
+                    x.hp -= d;
+                    x.streak = if res < 0.5 { x.streak.min(0) - 1 } else { x.streak.max(0) + 1 };
+                    x.last_opp = opp;
+                };
+                hit(&mut bots[a], dmg_a, res_a, b);
+                if let Some(b) = b {
+                    hit(&mut bots[b], dmg_b, 1.0 - res_a, Some(a));
+                }
+            }
+            // Éliminations : les PV les plus bas finissent derniers.
+            let mut dead: Vec<usize> = bots.iter().filter(|b| b.alive && b.hp <= 0).map(|b| b.pid).collect();
+            dead.sort_by_key(|p| bots[*p].hp);
+            let mut place = bots.iter().filter(|b| b.alive).count();
+            for p in dead {
+                bots[p].alive = false;
+                bots[p].placement = place;
+                place -= 1;
+                for m in std::mem::take(&mut bots[p].board) {
+                    give_back(&mut taken, self.pool, &m);
+                }
+                ghost = Some(bots[p].clone());
+                if let Some(g) = ghost.as_mut() {
+                    g.board = records.iter().rev().find(|r| r.pid == p).map(|r| r.board.clone()).unwrap_or_default();
+                }
+            }
+        }
+        for b in bots.iter_mut().filter(|b| b.alive) {
+            b.placement = 1;
+        }
+        // Plusieurs survivants au bout des tours maximum : classés par PV.
+        let mut survivors: Vec<usize> = bots.iter().filter(|b| b.alive).map(|b| b.pid).collect();
+        survivors.sort_by_key(|p| -bots[*p].hp);
+        for (i, p) in survivors.into_iter().enumerate() {
+            bots[p].placement = i + 1;
+        }
+        for r in records.iter_mut() {
+            r.placement = bots[r.pid].placement;
+        }
+        GameLog { records, rounds: round }
+    }
+
+    fn pool_races(&self) -> u16 {
+        self.pool.cards.iter().fold(0, |a, c| a | c.races) & !ALL
+    }
+
+    fn recruit(&self, b: &mut Bot, round: usize, lobby: u16, taken: &mut HashMap<String, u32>, rng: &mut SmallRng) {
+        b.talent *= (self.cfg.drift * gauss(rng)).exp();
+        let mut gold = (round as i32 + 2).min(10);
+        let gold0 = gold;
+        let mut spent = 0;
+        b.up_cost = (b.up_cost - 1).max(0);
+        // Monter quand c'est prévu (ou gratuit)
+        while b.tier < 6 && (round >= b.curve[(b.tier + 1) as usize] || b.up_cost == 0) && gold >= b.up_cost {
+            gold -= b.up_cost;
+            b.tier += 1;
+            b.up_cost = if b.tier < 6 { UP_COST[(b.tier + 1) as usize] } else { 99 };
+        }
+        let style = &STYLES[b.style];
+        let mut shop = self.shop(b.tier, lobby, taken, rng);
+        let mut rerolls = 0;
+        loop {
+            let worst = b.board.iter().enumerate().min_by(|x, y| value(x.1, b.focus).total_cmp(&value(y.1, b.focus))).map(|(i, m)| (i, value(m, b.focus)));
+            let best = shop.iter().enumerate().max_by(|x, y| self.offer_value(b, x.1).total_cmp(&self.offer_value(b, y.1))).map(|(i, m)| (i, self.offer_value(b, m)));
+            let full = b.board.len() >= 7;
+            if let Some((i, v)) = best {
+                let better = !full || worst.is_some_and(|(_, w)| v > w + 3.0);
+                if gold >= 3 && better {
+                    if full {
+                        if let Some((wi, _)) = worst {
+                            let m = b.board.remove(wi);
+                            give_back(taken, self.pool, &m);
+                            gold += 1;
+                        }
+                    }
+                    gold -= 3;
+                    spent += 3;
+                    let m = shop.remove(i);
+                    *taken.entry(m.card_id.to_string()).or_insert(0) += 1;
+                    b.board.push(m);
+                    self.check_triple(b, lobby, taken, rng);
+                    continue;
+                }
+            }
+            // Relancer si la boutique est faible et qu'il reste de quoi acheter derrière
+            let want = 6.0 + 4.0 * b.tier as f64;
+            let weak = best.is_none_or(|(_, v)| v < want || (full && worst.is_some_and(|(_, w)| v <= w + 3.0)));
+            if weak && gold >= 4 && rerolls < (2.0 + 6.0 * style.reroll) as i32 && rng.gen::<f64>() < 0.4 + 0.6 * style.reroll {
+                gold -= 1;
+                spent += 1;
+                rerolls += 1;
+                shop = self.shop(b.tier, lobby, taken, rng);
+                continue;
+            }
+            break;
+        }
+        // L'or restant sert à monter de niveau
+        if b.tier < 6 && gold >= b.up_cost && round + 1 >= b.curve[(b.tier + 1) as usize] {
+            b.tier += 1;
+            b.up_cost = if b.tier < 6 { UP_COST[(b.tier + 1) as usize] } else { 99 };
+        }
+        // Type principal : le plus présent à partir du tour 4
+        if round >= 4 {
+            let mut counts = [0usize; 11];
+            for m in &b.board {
+                for (i, c) in counts.iter_mut().enumerate() {
+                    if m.races & (1 << i) != 0 {
+                        *c += 1;
+                    }
+                }
+            }
+            if let Some((i, n)) = counts.iter().enumerate().max_by_key(|(_, n)| **n) {
+                if *n >= 2 {
+                    b.focus = 1 << i;
+                }
+            }
+        }
+        let tempo = (spent as f64 / gold0 as f64).clamp(0.25, 1.0);
+        self.scale(b, round, tempo, rng);
+    }
+
+    fn offer_value(&self, b: &Bot, m: &Minion) -> f64 {
+        let mut v = value(m, b.focus);
+        // Une paire déjà sur le board rapproche d'un triple
+        let base = self.pool.base_id(&m.card_id);
+        let same = b.board.iter().filter(|x| !x.golden && self.pool.base_id(&x.card_id) == base).count();
+        v += 5.0 * same as f64;
+        v
+    }
+
+    fn shop(&self, tier: i32, lobby: u16, taken: &HashMap<String, u32>, rng: &mut SmallRng) -> Vec<Minion> {
+        let odds = Odds::new(self.pool, lobby, taken);
+        let n = SHOP_SIZE[tier as usize];
+        let mut out: Vec<Minion> = odds.sample_shop(tier, rng).into_iter().take(n).map(|c| self.fx.make(&c.id)).collect();
+        for m in out.iter_mut() {
+            m.tier = m.tier.max(1);
+        }
+        out
+    }
+
+    fn check_triple(&self, b: &mut Bot, lobby: u16, taken: &mut HashMap<String, u32>, rng: &mut SmallRng) {
+        let Some(last) = b.board.last() else { return };
+        let base = self.pool.base_id(&last.card_id).to_string();
+        let idx: Vec<usize> = b.board.iter().enumerate().filter(|(_, m)| !m.golden && self.pool.base_id(&m.card_id) == base).map(|(i, _)| i).collect();
+        if idx.len() < 3 {
+            return;
+        }
+        let proto = self.fx.make(&base);
+        let (mut da, mut dh) = (0, 0);
+        for i in idx.iter().rev() {
+            let m = b.board.remove(*i);
+            da += m.atk - proto.atk;
+            dh += m.hp - proto.hp;
+        }
+        let gid = self.pool.golden_of(&base).map_or(base.clone(), str::to_string);
+        let mut g = self.fx.make(&gid);
+        if !g.golden {
+            g.golden = true;
+            g.atk = proto.atk * 2;
+            g.hp = proto.hp * 2;
+        }
+        g.tier = g.tier.max(proto.tier).max(1);
+        g.atk += da.max(0);
+        g.hp += dh.max(0);
+        b.board.push(g);
+        b.triples += 1;
+        // Récompense : découverte au niveau au-dessus
+        if b.board.len() < 7 {
+            let t = (b.tier + 1).min(6);
+            let offers = self.shop(t, lobby, taken, rng);
+            if let Some(m) = offers.into_iter().filter(|m| m.tier == t).max_by(|x, y| value(x, b.focus).total_cmp(&value(y, b.focus))) {
+                *taken.entry(m.card_id.to_string()).or_insert(0) += 1;
+                b.board.push(m);
+            }
+        }
+    }
+
+    /// Ce qui fait grandir un board hors combat, réparti sur les serviteurs : une moitié sur un
+    /// « porteur » (le plus gros), l'autre sur tout le board, les serviteurs du type joué d'abord.
+    fn scale(&self, b: &mut Bot, round: usize, tempo: f64, rng: &mut SmallRng) {
+        if b.board.is_empty() {
+            return;
+        }
+        // L'or mis dans le board ce tour (tempo) et l'avance de niveau (de meilleures cartes)
+        let ahead = b.tier as f64 - TIER_REF[round.min(15)];
+        let budget = self.cfg.scaling.get(round).copied().unwrap_or(0.0)
+            * b.talent
+            * tempo.powf(0.8)
+            * self.cfg.tier_yield.powf(ahead)
+            * (0.75 + 0.5 * rng.gen::<f64>())
+            * b.board.len() as f64
+            / 7.0;
+        let carry = b.board.iter().enumerate().max_by_key(|(_, m)| m.atk + m.hp).map_or(0, |(i, _)| i);
+        let focus = b.focus;
+        let weights: Vec<f64> = b.board.iter().map(|m| if focus != 0 && m.races & (focus | ALL) != 0 { 1.5 } else { 1.0 }).collect();
+        let wsum: f64 = weights.iter().sum();
+        for (i, m) in b.board.iter_mut().enumerate() {
+            let mut s = 0.5 * budget * weights[i] / wsum;
+            if i == carry {
+                s += 0.5 * budget;
+            }
+            m.atk += (s * 0.45).round() as i32;
+            m.hp += (s * 0.55).round() as i32;
+        }
+    }
+}
+
+fn give_back(taken: &mut HashMap<String, u32>, pool: &Pool, m: &Minion) {
+    let base = pool.base_id(&m.card_id).to_string();
+    let n = if m.golden { 3 } else { 1 };
+    if let Some(t) = taken.get_mut(&base) {
+        *t = t.saturating_sub(n);
+    }
+}
+
+/// Tirage gaussien (Box-Muller)
+pub fn gauss(rng: &mut impl Rng) -> f64 {
+    let u: f64 = rng.gen::<f64>().max(1e-12);
+    let v: f64 = rng.gen();
+    (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+}

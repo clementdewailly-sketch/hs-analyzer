@@ -2,3 +2,4 @@
 /src-tauri/gen
 *.key
 .DS_Store
+tools/lab/records.jsonl

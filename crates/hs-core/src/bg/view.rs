@@ -6,7 +6,7 @@ use crate::sim::{Effects, Minion};
 
 pub const SPECIAL_TAGS: [&str; 6] = ["DEATHRATTLE", "AVENGE", "START_OF_COMBAT", "AURA", "TRIGGER_VISUAL", "OVERKILL"];
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct MinionView {
     pub id: u32,
     pub card_id: String,
@@ -37,6 +37,30 @@ pub struct MinionView {
 }
 
 impl MinionView {
+    /// Vue d'un serviteur du simulateur (labo, projections).
+    pub fn from_sim(m: &Minion) -> MinionView {
+        MinionView {
+            card_id: m.card_id.to_string(),
+            atk: m.atk,
+            hp: m.hp,
+            tier: m.tier,
+            golden: m.golden,
+            taunt: m.taunt,
+            divine_shield: m.divine_shield,
+            poisonous: m.poisonous,
+            venomous: m.venomous,
+            reborn: m.reborn,
+            stealth: m.stealth,
+            resilient: m.resilient,
+            windfury: m.windfury,
+            races: crate::sim::engine::RACES.iter().enumerate().filter(|(i, _)| m.races & (1 << i) != 0).map(|(_, r)| r.to_string()).collect(),
+            sdn: m.sdn,
+            rally: m.rally,
+            cost: 3,
+            ..Default::default()
+        }
+    }
+
     pub fn to_sim(&self, fx: &Effects) -> Minion {
         Minion {
             card_id: self.card_id.as_str().into(),
