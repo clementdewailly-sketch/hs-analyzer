@@ -26,6 +26,20 @@ pub struct Observed {
     /// Stats données aux serviteurs de la taverne
     pub shop_atk: i64,
     pub shop_hp: i64,
+    /// Dont stats données aux cartes en main
+    pub hand: i64,
+    /// Serviteurs invoqués sur mon board, et leurs stats
+    pub summons: usize,
+    pub summon_stats: i64,
+    /// Cartes arrivées dans ma main (découvertes, sorts, copies…)
+    pub to_hand: usize,
+    /// Or gagné ce tour (pièces) et or maximum gagné
+    pub gold: i64,
+    pub max_gold: i64,
+    /// Variation du coût des serviteurs de la taverne
+    pub shop_cost: i64,
+    /// Autres compteurs du joueur modifiés (bonus permanents : gemmes de sang, sorts…)
+    pub tags: Vec<(String, i64)>,
 }
 
 /// Ce qu'on sait d'une carte (par façon de se déclencher).
@@ -39,12 +53,64 @@ pub struct Stat {
     pub shop: i64,
     /// Tours où on l'a vue (somme, pour le tour moyen)
     pub turns: i64,
+    #[serde(default)]
+    pub hand: i64,
+    #[serde(default)]
+    pub summons: u64,
+    #[serde(default)]
+    pub summon_stats: i64,
+    #[serde(default)]
+    pub to_hand: u64,
+    #[serde(default)]
+    pub gold: i64,
+    #[serde(default)]
+    pub max_gold: i64,
+    #[serde(default)]
+    pub shop_cost: i64,
+    #[serde(default)]
+    pub tags: std::collections::BTreeMap<String, i64>,
 }
 
 impl Stat {
     /// Stats données à mes serviteurs par déclenchement
     pub fn per_trigger(&self) -> f64 {
         (self.atk + self.hp) as f64 / self.n.max(1) as f64
+    }
+
+    fn avg(&self, x: i64) -> f64 {
+        x as f64 / self.n.max(1) as f64
+    }
+
+    /// Tout ce que la carte apporte, en résumé lisible (moyennes par déclenchement).
+    pub fn summary(&self) -> String {
+        let mut p = Vec::new();
+        let st = self.per_trigger();
+        if st.abs() >= 0.5 {
+            let hand = if self.hand != 0 { format!(" dont {:+.0} en main", self.avg(self.hand)) } else { String::new() };
+            p.push(format!("{st:+.0} stats{hand}"));
+        }
+        if self.summons > 0 {
+            p.push(format!("{:.1} invocation(s) ({:+.0} stats)", self.summons as f64 / self.n as f64, self.avg(self.summon_stats)));
+        }
+        if self.to_hand > 0 {
+            p.push(format!("{:.1} carte(s) en main", self.to_hand as f64 / self.n as f64));
+        }
+        if self.gold != 0 {
+            p.push(format!("{:+.1} or", self.avg(self.gold)));
+        }
+        if self.max_gold != 0 {
+            p.push(format!("{:+.1} or max", self.avg(self.max_gold)));
+        }
+        if self.shop != 0 {
+            p.push(format!("{:+.0} stats à la taverne", self.avg(self.shop)));
+        }
+        if self.shop_cost != 0 {
+            p.push(format!("{:+.1} au coût des offres", self.avg(self.shop_cost)));
+        }
+        for (t, v) in self.tags.iter().filter(|(_, v)| **v != 0).take(3) {
+            p.push(format!("{t} {:+.1}", self.avg(*v)));
+        }
+        p.join(", ")
     }
 }
 
@@ -62,10 +128,46 @@ impl Table {
         s.targets += o.targets as u64;
         s.shop += o.shop_atk + o.shop_hp;
         s.turns += o.turn;
+        s.hand += o.hand;
+        s.summons += o.summons as u64;
+        s.summon_stats += o.summon_stats;
+        s.to_hand += o.to_hand as u64;
+        s.gold += o.gold;
+        s.max_gold += o.max_gold;
+        s.shop_cost += o.shop_cost;
+        for (t, v) in &o.tags {
+            *s.tags.entry(t.clone()).or_insert(0) += v;
+        }
     }
 
     pub fn get(&self, card_id: &str, kind: &str) -> Option<&Stat> {
         self.0.get(&format!("{card_id}|{kind}"))
+    }
+}
+
+/// Bonus de la taverne observés : pour chaque type, (tour, attaque, vie) d'écart entre les
+/// offres et leurs stats imprimées.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ShopBoost(pub std::collections::BTreeMap<String, Vec<(i64, i32, i32)>>);
+
+impl ShopBoost {
+    pub fn observe(&mut self, turn: i64, offers: &[(Vec<String>, i32, i32)]) {
+        for (races, a, h) in offers {
+            let key = if races.is_empty() { vec!["NEUTRE".to_string()] } else { races.clone() };
+            for r in key {
+                let v = self.0.entry(r).or_default();
+                v.push((turn, *a, *h));
+                if v.len() > 400 {
+                    v.remove(0);
+                }
+            }
+        }
+    }
+
+    /// Écart moyen (attaque + vie) des offres d'un type entre deux tours.
+    pub fn average(&self, race: &str, turns: std::ops::RangeInclusive<i64>) -> Option<(f64, usize)> {
+        let v: Vec<i32> = self.0.get(race)?.iter().filter(|x| turns.contains(&x.0)).map(|x| x.1 + x.2).collect();
+        (!v.is_empty()).then(|| (v.iter().sum::<i32>() as f64 / v.len() as f64, v.len()))
     }
 }
 
@@ -82,6 +184,12 @@ pub fn observe(o: &Observed) {
     if let Ok(mut w) = TABLE.write() {
         w.get_or_insert_with(Table::default).observe(o);
     }
+}
+
+/// Tout ce qu'on sait d'une carte (copie), si on l'a vue au moins `min` fois.
+pub fn stat(card_id: &str, kind: &str, min: u32) -> Option<Stat> {
+    let r = TABLE.read().ok()?;
+    r.as_ref()?.get(card_id, kind).filter(|s| s.n >= min).cloned()
 }
 
 /// Stats par déclenchement d'une carte, si on l'a vue au moins `min` fois.
@@ -101,6 +209,7 @@ pub fn ignored(card_id: &str) -> bool {
         || card_id.starts_with("TB_BaconShop_DragSell")
         || card_id.starts_with("TB_BaconShop_3ofKind")
         || card_id.starts_with("TB_BaconShop_CheckTriples")
+        || card_id.starts_with("TB_BaconShop_UpdateDmgCap")
 }
 
 /// Blocs du journal pendant le recrutement.
@@ -126,6 +235,14 @@ struct Open {
     targets: Vec<u32>,
     shop_atk: i64,
     shop_hp: i64,
+    hand: i64,
+    summons: usize,
+    summon_stats: i64,
+    to_hand: usize,
+    gold: i64,
+    max_gold: i64,
+    shop_cost: i64,
+    tags: Vec<(String, i64)>,
 }
 
 impl Open {
@@ -140,8 +257,28 @@ impl Open {
             targets: self.targets.len(),
             shop_atk: self.shop_atk,
             shop_hp: self.shop_hp,
+            hand: self.hand,
+            summons: self.summons,
+            summon_stats: self.summon_stats,
+            to_hand: self.to_hand,
+            gold: self.gold,
+            max_gold: self.max_gold,
+            shop_cost: self.shop_cost,
+            tags: self.tags,
         }
     }
+}
+
+/// Ce qu'un changement du journal représente.
+pub enum Change {
+    /// Attaque ou vie d'un de mes serviteurs (en main ou non) ou de la taverne
+    Stat { entity: u32, atk: bool, delta: i64, shop: bool, hand: bool },
+    Summon { stats: i64 },
+    ToHand,
+    Gold(i64),
+    MaxGold(i64),
+    ShopCost(i64),
+    Tag(String, i64),
 }
 
 impl Blocks {
@@ -154,7 +291,25 @@ impl Blocks {
         };
         let mine = mine && !kind.is_empty() && !ignored(&card_id);
         let outermost = mine && !self.stack.iter().any(|b| b.mine);
-        self.stack.push(Open { card_id, name, kind, mine, atk: 0, hp: 0, targets: Vec::new(), shop_atk: 0, shop_hp: 0 });
+        self.stack.push(Open {
+            card_id,
+            name,
+            kind,
+            mine,
+            atk: 0,
+            hp: 0,
+            targets: Vec::new(),
+            shop_atk: 0,
+            shop_hp: 0,
+            hand: 0,
+            summons: 0,
+            summon_stats: 0,
+            to_hand: 0,
+            gold: 0,
+            max_gold: 0,
+            shop_cost: 0,
+            tags: Vec::new(),
+        });
         if outermost {
             self.pending.take().map(|p| p.observed(turn))
         } else {
@@ -162,24 +317,45 @@ impl Blocks {
         }
     }
 
-    /// Un changement d'attaque ou de vie d'un de mes serviteurs (ou de la taverne).
-    pub fn change(&mut self, entity: u32, atk: bool, delta: i64, shop: bool) {
+    /// Un changement dans le journal, attribué à la carte responsable.
+    pub fn apply(&mut self, c: Change) {
+        let in_block = matches!(c, Change::Stat { shop: true, .. } | Change::ShopCost(_));
         let b = match self.stack.iter_mut().find(|b| b.mine) {
             Some(b) => b,
-            None if shop => return,
+            // Hors bloc, seuls les recalculs différés de mes serviteurs sont attribués.
+            None if in_block => return,
             None => match self.pending.as_mut() {
                 Some(p) => p,
                 None => return,
             },
         };
-        match (shop, atk) {
-            (false, true) => b.atk += delta,
-            (false, false) => b.hp += delta,
-            (true, true) => b.shop_atk += delta,
-            (true, false) => b.shop_hp += delta,
-        }
-        if !shop && !b.targets.contains(&entity) {
-            b.targets.push(entity);
+        match c {
+            Change::Stat { entity, atk, delta, shop, hand } => {
+                match (shop, atk) {
+                    (false, true) => b.atk += delta,
+                    (false, false) => b.hp += delta,
+                    (true, true) => b.shop_atk += delta,
+                    (true, false) => b.shop_hp += delta,
+                }
+                if hand && !shop {
+                    b.hand += delta;
+                }
+                if !shop && !b.targets.contains(&entity) {
+                    b.targets.push(entity);
+                }
+            }
+            Change::Summon { stats } => {
+                b.summons += 1;
+                b.summon_stats += stats;
+            }
+            Change::ToHand => b.to_hand += 1,
+            Change::Gold(d) => b.gold += d,
+            Change::MaxGold(d) => b.max_gold += d,
+            Change::ShopCost(d) => b.shop_cost += d,
+            Change::Tag(t, d) => match b.tags.iter_mut().find(|(k, _)| *k == t) {
+                Some((_, v)) => *v += d,
+                None => b.tags.push((t, d)),
+            },
         }
     }
 

@@ -123,6 +123,7 @@ impl Engine {
     pub fn on_cards_loaded(&mut self, db: &CardDb) {
         let mut fx = self.fx.write().unwrap_or_else(|e| e.into_inner());
         fx.load_cards(&db.golden_to_base, db.sim_cards());
+        crate::bg::cardtext::load(db, &fx);
         self.dirty = true;
     }
 

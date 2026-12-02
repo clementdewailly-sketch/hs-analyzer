@@ -19,6 +19,10 @@ use rand::{Rng, SeedableRng};
 use serde::Serialize;
 
 use crate::bg::pool::{Odds, Pool, SHOP_SIZE};
+use std::cell::Cell;
+
+use crate::bg::cardtext::TextFx;
+use crate::bg::tavernfx::{ShopBoost, Stat, Table};
 use crate::sim::{simulate, Effects, Minion, Side};
 
 /// Coût pour passer au niveau t (avant réduction de 1 par tour)
@@ -102,6 +106,8 @@ pub struct Bot {
     pub triples: i32,
     pub placement: usize,
     pub last_opp: Option<usize>,
+    /// Or maximum gagné par des effets
+    pub max_gold: i32,
 }
 
 /// Un joueur au moment d'un combat.
@@ -174,14 +180,142 @@ fn value(m: &Minion, focus: u16) -> f64 {
 }
 
 pub struct Arena<'a> {
+    /// Tour en cours (pour les bonus de la taverne)
+    round: Cell<usize>,
     pub cfg: Config,
     pub pool: &'a Pool,
     pub fx: &'a Effects,
+    /// Effets de taverne mesurés dans les vraies parties (carte par carte) et bonus de la taverne
+    pub measured: Option<(Table, ShopBoost)>,
+    /// Stats données par les effets mesurés et par le budget global (pour savoir ce qui est expliqué)
+    pub from_measured: Cell<f64>,
+    pub from_budget: Cell<f64>,
+    /// Effets lus dans le texte des cartes (pour celles jamais mesurées), et leur correction
+    pub text: HashMap<String, TextFx>,
+    pub text_factor: f64,
+    pub from_text: Cell<f64>,
 }
 
 impl<'a> Arena<'a> {
     pub fn new(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Self {
-        Arena { cfg, pool, fx }
+        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0) }
+    }
+
+    /// Les bots appliquent ce que chaque carte fait vraiment (mesuré dans le Power.log).
+    pub fn with_measured(mut self, table: Table, boost: ShopBoost) -> Self {
+        self.measured = Some((table, boost));
+        self
+    }
+
+    /// Les bots appliquent aussi ce que dit le texte des cartes jamais vues agir.
+    pub fn with_text(mut self, text: HashMap<String, TextFx>, factor: f64) -> Self {
+        self.text = text;
+        self.text_factor = factor;
+        self
+    }
+
+    /// Effet lu dans le texte, appliqué au board du bot.
+    fn text_effect(&self, b: &mut Bot, card_id: &str, kind: &str, round: usize, gold: &mut i32, rng: &mut SmallRng) {
+        let base = self.pool.base_id(card_id);
+        let Some(f) = self.text.get(card_id).or_else(|| self.text.get(base)).filter(|f| f.kind == kind) else { return };
+        let golden = if card_id != base { 2.0 } else { 1.0 };
+        let n = f.targets(b.board.len(), |r| b.board.iter().filter(|m| m.races & (r | ALL) != 0).count());
+        let scale = (round as f64 / 8.0).clamp(0.5, 2.5);
+        let stats = (f.atk + f.hp) as f64 * n as f64 * f.rate * golden * self.text_factor * scale;
+        let before = self.from_measured.get();
+        self.give(b, stats, n as f64, rng);
+        self.summon(b, f.summons * f.rate, f.summon_stats as f64 * golden, rng);
+        let added = self.from_measured.get() - before;
+        self.from_measured.set(before);
+        self.from_text.set(self.from_text.get() + added);
+        *gold += (f.gold as f64 * f.rate).round() as i32;
+    }
+
+    fn effect(&self, card_id: &str, kind: &str) -> Option<&Stat> {
+        let (t, _) = self.measured.as_ref()?;
+        let base = self.pool.base_id(card_id);
+        t.get(card_id, kind).or_else(|| t.get(base, kind))
+    }
+
+    /// Stats données par un effet, réparties sur ses cibles habituelles.
+    fn give(&self, b: &mut Bot, stats: f64, targets: f64, rng: &mut SmallRng) {
+        if b.board.is_empty() || stats <= 0.0 {
+            return;
+        }
+        let n = (targets.round() as usize).clamp(1, b.board.len());
+        let mut idx: Vec<usize> = (0..b.board.len()).collect();
+        idx.shuffle(rng);
+        let each = stats / n as f64;
+        for i in idx.into_iter().take(n) {
+            b.board[i].atk += (each * 0.45).round() as i32;
+            b.board[i].hp += (each * 0.55).round() as i32;
+        }
+        self.from_measured.set(self.from_measured.get() + stats);
+    }
+
+    /// Effet d'une carte jouée (cri de guerre, sort) : stats, invocations, or.
+    fn on_play(&self, b: &mut Bot, card_id: &str, round: usize, gold: &mut i32, rng: &mut SmallRng) {
+        let Some(s) = self.effect(card_id, "POWER").cloned() else {
+            return self.text_effect(b, card_id, "POWER", round, gold, rng);
+        };
+        let n = s.n.max(1) as f64;
+        // Peu d'observations : on modère l'effet mesuré
+        let trust = n / (n + 1.0);
+        let scale = turn_scale(round, &s);
+        self.give(b, s.per_trigger() * trust * scale, s.targets as f64 / n, rng);
+        self.summon(b, s.summons as f64 / n * trust, s.summon_stats as f64 / n * scale, rng);
+        *gold += (s.gold as f64 / n * trust).round() as i32;
+        b.max_gold += (s.max_gold as f64 / n * trust).round() as i32;
+    }
+
+    fn summon(&self, b: &mut Bot, count: f64, stats: f64, rng: &mut SmallRng) {
+        let k = count.floor() as usize + usize::from(rng.gen::<f64>() < count.fract());
+        for _ in 0..k {
+            if b.board.len() >= 7 {
+                break;
+            }
+            let per = (stats / count.max(1.0)).max(2.0);
+            let m = Minion { atk: (per * 0.45).round().max(1.0) as i32, hp: (per * 0.55).round().max(1.0) as i32, tier: 1, ..Default::default() };
+            self.from_measured.set(self.from_measured.get() + per);
+            b.board.push(m);
+        }
+    }
+
+    /// Fin du recrutement : les effets qui se déclenchent à chaque tour (fin de tour…).
+    fn end_of_turn(&self, b: &mut Bot, round: usize, rng: &mut SmallRng) {
+        let ids: Vec<String> = b.board.iter().map(|m| m.card_id.to_string()).collect();
+        for id in ids {
+            let Some(s) = self.effect(&id, "TRIGGER").cloned() else {
+                let mut g = 0;
+                self.text_effect(b, &id, "TRIGGER", round, &mut g, rng);
+                continue;
+            };
+            let n = s.n.max(1) as f64;
+            let trust = n / (n + 1.0);
+            let scale = turn_scale(round, &s);
+            self.give(b, s.per_trigger() * trust * scale, s.targets as f64 / n, rng);
+            self.summon(b, s.summons as f64 / n * trust, s.summon_stats as f64 / n * scale, rng);
+        }
+    }
+
+    /// Bonus de la taverne observé pour ce type à ce moment de la partie.
+    fn shop_boost(&self, m: &mut Minion, round: usize) {
+        let Some((_, boost)) = self.measured.as_ref() else { return };
+        let r = round as i64;
+        let bucket = (r - 2).max(1)..=(r + 2);
+        let mut best: Option<f64> = None;
+        for (i, race) in crate::sim::engine::RACES.iter().enumerate() {
+            if m.races & (1 << i) != 0 {
+                if let Some((v, n)) = boost.average(race, bucket.clone()).filter(|(_, n)| *n >= 3) {
+                    let v = v * n as f64 / (n as f64 + 3.0);
+                    best = Some(best.map_or(v, |b: f64| b.max(v)));
+                }
+            }
+        }
+        if let Some(v) = best.filter(|v| *v > 0.0) {
+            m.atk += (v * 0.5).round() as i32;
+            m.hp += (v * 0.5).round() as i32;
+        }
     }
 
     /// Une partie complète.
@@ -215,6 +349,7 @@ impl<'a> Arena<'a> {
                     triples: 0,
                     placement: 0,
                     last_opp: None,
+                    max_gold: 0,
                 }
             })
             .collect();
@@ -223,6 +358,7 @@ impl<'a> Arena<'a> {
         let mut round = 0;
         while bots.iter().filter(|b| b.alive).count() > 1 && round < MAX_ROUNDS {
             round += 1;
+            self.round.set(round);
             for b in bots.iter_mut().filter(|b| b.alive) {
                 self.recruit(b, round, lobby, &mut taken, &mut rng);
             }
@@ -334,7 +470,7 @@ impl<'a> Arena<'a> {
 
     fn recruit(&self, b: &mut Bot, round: usize, lobby: u16, taken: &mut HashMap<String, u32>, rng: &mut SmallRng) {
         b.talent *= (self.cfg.drift * gauss(rng)).exp();
-        let mut gold = (round as i32 + 2).min(10);
+        let mut gold = (round as i32 + 2).min(10) + b.max_gold;
         let gold0 = gold;
         let mut spent = 0;
         b.up_cost = (b.up_cost - 1).max(0);
@@ -365,7 +501,9 @@ impl<'a> Arena<'a> {
                     spent += 3;
                     let m = shop.remove(i);
                     *taken.entry(m.card_id.to_string()).or_insert(0) += 1;
+                    let id = m.card_id.to_string();
                     b.board.push(m);
+                    self.on_play(b, &id, round, &mut gold, rng);
                     self.check_triple(b, lobby, taken, rng);
                     continue;
                 }
@@ -404,6 +542,7 @@ impl<'a> Arena<'a> {
             }
         }
         let tempo = (spent as f64 / gold0 as f64).clamp(0.25, 1.0);
+        self.end_of_turn(b, round, rng);
         self.scale(b, round, tempo, rng);
     }
 
@@ -422,6 +561,7 @@ impl<'a> Arena<'a> {
         let mut out: Vec<Minion> = odds.sample_shop(tier, rng).into_iter().take(n).map(|c| self.fx.make(&c.id)).collect();
         for m in out.iter_mut() {
             m.tier = m.tier.max(1);
+            self.shop_boost(m, self.round.get());
         }
         out
     }
@@ -478,6 +618,7 @@ impl<'a> Arena<'a> {
             * (0.75 + 0.5 * rng.gen::<f64>())
             * b.board.len() as f64
             / 7.0;
+        self.from_budget.set(self.from_budget.get() + budget);
         let carry = b.board.iter().enumerate().max_by_key(|(_, m)| m.atk + m.hp).map_or(0, |(i, _)| i);
         let focus = b.focus;
         let weights: Vec<f64> = b.board.iter().map(|m| if focus != 0 && m.races & (focus | ALL) != 0 { 1.5 } else { 1.0 }).collect();
@@ -506,4 +647,10 @@ pub fn gauss(rng: &mut impl Rng) -> f64 {
     let u: f64 = rng.gen::<f64>().max(1e-12);
     let v: f64 = rng.gen();
     (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+}
+
+/// Un effet mesuré vers le tour T moyen grandit avec la partie (les cartes qui « scalent »).
+fn turn_scale(round: usize, s: &Stat) -> f64 {
+    let t = s.turns as f64 / s.n.max(1) as f64;
+    (round as f64 / t.max(1.0)).clamp(0.4, 2.5)
 }

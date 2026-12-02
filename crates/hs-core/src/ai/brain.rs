@@ -125,6 +125,9 @@ pub struct Brain {
     /// Ce que fait chaque carte pendant le recrutement, mesuré dans le journal
     #[serde(default)]
     pub tavern: crate::bg::tavernfx::Table,
+    /// Bonus de la taverne par type (offres comparées à leurs stats imprimées)
+    #[serde(default)]
+    pub shop_boost: crate::bg::tavernfx::ShopBoost,
     #[serde(skip)]
     dir: Option<PathBuf>,
 }
@@ -539,25 +542,23 @@ impl Brain {
         }
 
         r.push_str("\n## Effets en taverne mesurés\n\n");
-        let mut fx: Vec<(&String, &crate::bg::tavernfx::Stat)> = self.tavern.0.iter().filter(|(_, s)| s.n >= 2 && s.atk + s.hp + s.shop != 0).collect();
+        let mut fx: Vec<(&String, &crate::bg::tavernfx::Stat)> = self.tavern.0.iter().filter(|(_, s)| s.n >= 2 && !s.summary().is_empty()).collect();
         if fx.is_empty() {
             r.push_str("Pas encore assez d'effets observés.\n");
         } else {
-            fx.sort_by(|a, b| (b.1.atk + b.1.hp).cmp(&(a.1.atk + a.1.hp)));
-            r.push_str("Stats données à tes serviteurs (et à la taverne) par déclenchement, d'après le journal.\n\n| Carte | Déclenchement | Vu | Stats / décl. | Cibles | Taverne | Tour moyen |\n|---|---|---|---|---|---|---|\n");
-            for (k, s) in fx.iter().take(40) {
+            fx.sort_by(|a, b| b.1.n.cmp(&a.1.n));
+            r.push_str("Ce que chaque carte a fait pendant le recrutement, en moyenne par déclenchement (d'après le journal).\n\n| Carte | Déclenchement | Vu | Tour moyen | Effet |\n|---|---|---|---|---|\n");
+            for (k, s) in fx.iter().take(60) {
                 let (id, kind) = k.split_once('|').unwrap_or((k, ""));
                 let kind = if kind == "POWER" { "jouée" } else { "déclenchée" };
                 let name = if s.name.is_empty() { id.to_string() } else { format!("{} ({id})", s.name) };
-                r.push_str(&format!(
-                    "| {name} | {kind} | {} | {:+.1} | {:.1} | {:+} | {:.1} |\n",
-                    s.n,
-                    s.per_trigger(),
-                    s.targets as f64 / s.n as f64,
-                    s.shop,
-                    s.turns as f64 / s.n as f64
-                ));
+                r.push_str(&format!("| {name} | {kind} | {} | {:.1} | {} |\n", s.n, s.turns as f64 / s.n as f64, s.summary()));
             }
+        }
+        r.push_str("\n## Bonus de la taverne observés\n\nÉcart moyen (attaque + vie) entre les offres de Bob et leurs stats imprimées, par type.\n\n| Type | Tours 1-4 | Tours 5-8 | Tours 9-12 | Tours 13+ |\n|---|---|---|---|---|\n");
+        for race in self.shop_boost.0.keys() {
+            let cell = |t: std::ops::RangeInclusive<i64>| self.shop_boost.average(race, t).map_or("—".into(), |(v, n)| format!("{v:+.1} ({n})"));
+            r.push_str(&format!("| {race} | {} | {} | {} | {} |\n", cell(1..=4), cell(5..=8), cell(9..=12), cell(13..=40)));
         }
 
         r.push_str(&format!("\n## Problèmes détectés ({})\n\n", issues.len()));

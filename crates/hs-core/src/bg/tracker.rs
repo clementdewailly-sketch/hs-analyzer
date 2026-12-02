@@ -34,6 +34,8 @@ pub enum BgEvent {
     DiscoverChosen(Discover),
     /// Effet d'une de mes cartes pendant le recrutement (cri de guerre, sort, fin de tour…)
     TavernEffect(Box<super::tavernfx::Observed>),
+    /// Offres de la taverne en fin de recrutement : types et écart à leurs stats imprimées
+    ShopBoost { turn: i64, offers: Vec<(Vec<String>, i32, i32)> },
 }
 
 fn hero_hp(h: &Entity) -> i64 {
@@ -79,6 +81,8 @@ pub struct BgTracker {
     discovers_done: Vec<Discover>,
     /// Blocs du journal pendant le recrutement (effets de taverne mesurés)
     blocks: super::tavernfx::Blocks,
+    /// Entités créées pendant le recrutement, pas encore arrivées dans une zone utile
+    fresh: std::collections::HashSet<u32>,
     /// Événements en attente, vidés par le moteur
     pub events: Vec<BgEvent>,
 }
@@ -103,6 +107,7 @@ impl BgTracker {
             discover: None,
             discovers_done: Vec::new(),
             blocks: Default::default(),
+            fresh: Default::default(),
             events: Vec::new(),
         }
     }
@@ -340,6 +345,20 @@ impl BgTracker {
         // Une découverte sans réponse (choix automatique du jeu) ne reste pas affichée.
         if let Some(d) = self.discover.take() {
             self.discovers_done.push(d);
+        }
+        if turn % 2 == 0 && self.phase == "shop" {
+            // Bonus de la taverne : les offres comparées à leurs stats imprimées
+            let offers = self.tavern(g).offers;
+            let db = self.cards.read().unwrap_or_else(|e| e.into_inner());
+            let boost: Vec<(Vec<String>, i32, i32)> = offers
+                .iter()
+                .filter(|m| !m.golden)
+                .filter_map(|m| db.get(&m.card_id).map(|c| (m.races.clone(), m.atk - c.attack, m.hp - c.health)))
+                .collect();
+            drop(db);
+            if !boost.is_empty() {
+                self.events.push(BgEvent::ShopBoost { turn: self.turn, offers: boost });
+            }
         }
         if turn % 2 == 0 {
             if self.record.is_some() {
@@ -731,6 +750,71 @@ impl BgTracker {
     }
 }
 
+impl BgTracker {
+    /// Un changement sur une carte pendant le recrutement, attribué à la carte responsable.
+    #[allow(clippy::too_many_arguments)]
+    fn effect_change(&mut self, g: &Game, id: u32, e: &crate::powerlog::Entity, tag: &str, old: Option<&Val>, new: &Val, local: i64) {
+        use super::tavernfx::Change;
+        let dummy = g.other_pid().unwrap_or(-1);
+        let zone = e.zone();
+        match (tag, old, new) {
+            ("ATK" | "HEALTH", Some(Val::Int(o)), Val::Int(n)) if *n != *o && e.cardtype() == "MINION" => {
+                let delta = n - o;
+                if e.controller() == local && (zone == "PLAY" || zone == "HAND") {
+                    self.blocks.apply(Change::Stat { entity: id, atk: tag == "ATK", delta, shop: false, hand: zone == "HAND" });
+                } else if e.controller() == dummy && zone == "PLAY" {
+                    self.blocks.apply(Change::Stat { entity: id, atk: tag == "ATK", delta, shop: true, hand: false });
+                }
+            }
+            ("COST", Some(Val::Int(o)), Val::Int(n)) if e.controller() == dummy && zone == "PLAY" && e.cardtype() == "MINION" => {
+                self.blocks.apply(Change::ShopCost(n - o));
+            }
+            // Création : la carte arrive avec ses tags, on la juge une fois complète (on_entity)
+            ("ZONE", None, _) => {
+                self.fresh.insert(id);
+            }
+            // Sortie de la réserve (découverte, invocation préparée hors du plateau)
+            ("ZONE", Some(Val::Str(o)), Val::Str(n)) if o == "SETASIDE" && (n == "PLAY" || n == "HAND") => {
+                self.arrived(g, id, e);
+            }
+            _ => {}
+        }
+    }
+
+    /// Une carte créée qui arrive sur mon plateau (invocation) ou dans ma main.
+    fn arrived(&mut self, g: &Game, _id: u32, e: &crate::powerlog::Entity) {
+        use super::tavernfx::Change;
+        if self.phase != "shop" || e.controller() != g.local_pid.unwrap_or(-1) {
+            return;
+        }
+        match (e.zone(), e.cardtype()) {
+            ("PLAY", "MINION") => self.blocks.apply(Change::Summon { stats: e.int("ATK") + e.int("HEALTH") }),
+            ("HAND", t) if t != "ENCHANTMENT" => self.blocks.apply(Change::ToHand),
+            _ => {}
+        }
+    }
+
+    /// Compteurs du joueur : or, or max, bonus permanents.
+    fn player_change(&mut self, tag: &str, old: Option<&Val>, new: &Val) {
+        use super::tavernfx::Change;
+        let (Some(Val::Int(o)), Val::Int(n)) = (old, new) else { return };
+        let d = n - o;
+        if d == 0 {
+            return;
+        }
+        match tag {
+            "TEMP_RESOURCES" if d > 0 => self.blocks.apply(Change::Gold(d)),
+            "RESOURCES" if d > 0 => self.blocks.apply(Change::MaxGold(d)),
+            t if (t.starts_with("BACON_") || t.contains("BUFF") || t.contains("SPELLPOWER") || t.contains("SPELL_POWER"))
+                && !["DUO", "NEXT", "COMBAT", "LEADERBOARD", "HERO", "TIMEWARP", "BUDDY", "TURN"].iter().any(|x| t.contains(x)) =>
+            {
+                self.blocks.apply(Change::Tag(t.to_string(), d));
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Listener for BgTracker {
     fn on_game_start(&mut self, g: &Game) {
         self.start(g);
@@ -803,6 +887,9 @@ impl Listener for BgTracker {
 
         if e.is_player {
             let pid = e.int("PLAYER_ID");
+            if pid == local && self.phase == "shop" {
+                self.player_change(tag, old, new);
+            }
             if pid == local {
                 if matches!(tag, "RESOURCES" | "RESOURCES_USED" | "TEMP_RESOURCES" | "PLAYER_TECH_LEVEL") {
                     self.tavern_dirty = true;
@@ -836,19 +923,9 @@ impl Listener for BgTracker {
             return;
         }
 
-        // Effets de taverne : variations d'attaque et de vie pendant un bloc d'une de mes cartes
-        if self.phase == "shop" && (tag == "ATK" || tag == "HEALTH") && e.cardtype() == "MINION" {
-            if let (Some(Val::Int(o)), Val::Int(n)) = (old, new) {
-                let dummy = g.other_pid().unwrap_or(-1);
-                let zone = e.zone();
-                if *n != *o && (zone == "PLAY" || zone == "HAND") {
-                    if e.controller() == local {
-                        self.blocks.change(id, tag == "ATK", n - o, false);
-                    } else if e.controller() == dummy && zone == "PLAY" {
-                        self.blocks.change(id, tag == "ATK", n - o, true);
-                    }
-                }
-            }
+        // Effets de taverne : tout ce que mes cartes changent pendant le recrutement
+        if self.phase == "shop" {
+            self.effect_change(g, id, e, tag, old, new, local);
         }
         if self.phase == "shop" {
             let dummy = g.other_pid().unwrap_or(-1);
@@ -866,6 +943,14 @@ impl Listener for BgTracker {
             }
             "HERO" if HERO_TAGS.contains(&tag) => self.state_dirty = true,
             _ => {}
+        }
+    }
+
+    fn on_entity(&mut self, g: &Game, id: u32) {
+        if self.fresh.remove(&id) {
+            if let Some(e) = g.get(id) {
+                self.arrived(g, id, e);
+            }
         }
     }
 

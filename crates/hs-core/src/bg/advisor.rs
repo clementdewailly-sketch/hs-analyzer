@@ -399,18 +399,30 @@ fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     v
 }
 
-/// Effets de taverne mesurés dans les vraies parties : ce que rapporte un cri de guerre (carte
-/// jouée ce tour) et un effet qui se déclenche à chaque tour (fin de tour, « quand vous… »).
+/// Effets de recrutement de chaque carte : mesurés dans les vraies parties quand on les a vus,
+/// sinon lus dans le texte de la carte. Une carte jouée ce tour compte son effet immédiat ; un
+/// effet qui revient (fin de tour, « chaque fois que »…) compte pour environ trois tours.
 fn tavern_effects(board: &[Unit]) -> f64 {
-    use crate::bg::tavernfx::measured;
+    use crate::bg::{cardtext, tavernfx};
+    // Prix en équivalent PV : stats gardées 0,05 ; une pièce d'or ~2 stats ; une carte en main ~3 pièces
+    let value = |stats: f64, summon: f64, gold: f64, cards: f64| 0.05 * (stats + summon) + 0.1 * gold + 0.3 * cards;
+    let races = |r: u16| board.iter().filter(|u| u.m.races & (r | (1 << 11)) != 0).count();
+    let one = |u: &Unit, kind: &str| -> f64 {
+        if let Some(s) = tavernfx::stat(&u.card_id, kind, 2) {
+            let n = s.n as f64;
+            return value(s.per_trigger(), s.summon_stats as f64 / n, (s.gold + s.max_gold) as f64 / n, s.to_hand as f64 / n);
+        }
+        let Some(t) = cardtext::get(&u.card_id).filter(|t| t.kind == kind) else { return 0.0 };
+        let gold = if u.golden { 2.0 } else { 1.0 };
+        let stats = (t.atk + t.hp) as f64 * t.targets(board.len(), races) as f64 * gold * cardtext::TEXT_FACTOR;
+        t.rate * value(stats, t.summons * t.summon_stats as f64 * gold, t.gold as f64, t.to_hand)
+    };
     board
         .iter()
         .map(|u| {
             let played = matches!(u.from, Origin::Offer(_) | Origin::Hand(_));
-            let now = if played { (measured(&u.card_id, "POWER", 2).unwrap_or(0.0) * 0.1).min(10.0) } else { 0.0 };
-            // Environ trois tours à venir, au même prix que les stats gardées
-            let later = measured(&u.card_id, "TRIGGER", 3).unwrap_or(0.0) * 3.0 * 0.05;
-            now + later.min(15.0)
+            let now = if played { one(u, "POWER").min(10.0) } else { 0.0 };
+            now + (one(u, "TRIGGER") * 3.0).min(15.0)
         })
         .sum()
 }

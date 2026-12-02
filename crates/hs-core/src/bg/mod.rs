@@ -11,6 +11,7 @@
 //! - le serveur résout le combat en ~0,2 s alors que l'animation dure ~30 s.
 
 pub mod advisor;
+pub mod cardtext;
 pub mod pool;
 pub mod prior;
 pub mod projection;

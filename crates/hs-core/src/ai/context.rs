@@ -107,7 +107,7 @@ pub fn game_context(p: &Payload) -> String {
     }
     // Effets de taverne mesurés dans les vraies parties, pour les cartes en jeu
     {
-        use crate::bg::tavernfx::measured;
+        use crate::bg::tavernfx::stat;
         let offers = s.tavern.as_ref().map_or(&[][..], |t| &t.offers[..]);
         let mut seen = Vec::new();
         let mut fx = Vec::new();
@@ -117,8 +117,8 @@ pub fn game_context(p: &Payload) -> String {
             }
             seen.push(m.card_id.clone());
             for (kind, label) in [("POWER", "quand elle est jouée"), ("TRIGGER", "à chaque déclenchement")] {
-                if let Some(v) = measured(&m.card_id, kind, 2).filter(|v| v.abs() >= 1.0) {
-                    fx.push(format!("{} {label} ≈ {v:+.0} stats", m.name));
+                if let Some(s) = stat(&m.card_id, kind, 2).filter(|s| !s.summary().is_empty()) {
+                    fx.push(format!("{} {label} : {} (vu {} fois)", m.name, s.summary(), s.n));
                 }
             }
         }

@@ -42,11 +42,11 @@ fn main() {
         }
     }
     let mut v: Vec<(&String, &tavernfx::Stat)> = table.0.iter().collect();
-    v.sort_by(|a, b| (b.1.atk + b.1.hp).cmp(&(a.1.atk + a.1.hp)));
+    v.retain(|x| !x.1.summary().is_empty());
+    v.sort_by(|a, b| b.1.n.cmp(&a.1.n));
     println!("{} cartes/façons de se déclencher", v.len());
-    for (k, s) in v.iter().take(45) {
-        println!("{:<34} {:<40} x{:<3} {:+5.1} stats/décl. ({:+}/{:+}, {:.1} cibles){}", k, s.name, s.n, s.per_trigger(), s.atk, s.hp, s.targets as f64 / s.n as f64,
-            if s.shop != 0 { format!(", taverne {:+}", s.shop) } else { String::new() });
+    for (k, s) in v.iter().take(70) {
+        println!("{:<34} {:<36} x{:<3} {}", k, s.name, s.n, s.summary());
     }
     std::fs::write("/tmp/tavernfx.json", serde_json::to_string(&table).unwrap()).unwrap();
 }

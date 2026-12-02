@@ -14,12 +14,34 @@ use serde_json::Value;
 
 const ROUNDS: usize = 14;
 
+static CARDS: std::sync::OnceLock<CardDb> = std::sync::OnceLock::new();
+
 fn setup(cards: &str) -> (Effects, Pool) {
     let cdb = CardDb::from_json(&std::fs::read(cards).unwrap()).unwrap();
     let mut fx = Effects::new();
     fx.load_cards(&cdb.golden_to_base, cdb.sim_cards());
     let pool = Pool::from_effects(&fx);
+    let _ = CARDS.set(cdb);
     (fx, pool)
+}
+
+/// Le labo, avec les effets de taverne mesurés si LAB_EFFECTS désigne un cerveau (cerveau.json).
+fn arena<'a>(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Arena<'a> {
+    let mut a = Arena::new(cfg, pool, fx);
+    // Effets lus dans le texte de chaque carte du pool (LAB_TEXT = facteur de correction)
+    if let (Ok(f), Some(db)) = (std::env::var("LAB_TEXT"), CARDS.get()) {
+        let text = pool
+            .cards
+            .iter()
+            .filter_map(|c| db.get(&c.id).and_then(|card| hs_core::bg::cardtext::parse(&card.text, fx.sdn_of(&c.id))).map(|t| (c.id.clone(), t)))
+            .collect();
+        a = a.with_text(text, f.parse().unwrap_or(1.0));
+    }
+    let Ok(path) = std::env::var("LAB_EFFECTS") else { return a };
+    let b: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let table = serde_json::from_value(b["tavern"].clone()).unwrap_or_default();
+    let boost = serde_json::from_value(b["shop_boost"].clone()).unwrap_or_default();
+    a.with_measured(table, boost)
 }
 
 fn quantile(v: &mut [f64], q: f64) -> f64 {
@@ -131,7 +153,7 @@ fn calibrate(a: &[String]) {
     let mut best = (f64::MAX, 0);
     for shift in -1..=2 {
         let cfg = Config { curve_shift: shift, ..Config::default() };
-        let (_, st) = run(&Arena::new(cfg, &pool, &fx), 120, 1);
+        let (_, st) = run(&arena(cfg, &pool, &fx), 120, 1);
         let err: f64 = (2..=ROUNDS).filter(|r| !re.tier[*r].is_nan()).map(|r| (st.tier[r] - re.tier[r]).powi(2)).sum();
         println!("décalage {shift:+} : écart des niveaux {err:.2}");
         if err < best.0 {
@@ -148,7 +170,7 @@ fn calibrate(a: &[String]) {
     for spread in [0.6, 0.8, 1.0, 1.2] {
         for drift in [0.0, 0.15, 0.3, 0.45] {
             let c = Config { spread, drift, ..cfg.clone() };
-            let arena = Arena::new(c, &pool, &fx);
+            let arena = arena(c, &pool, &fx);
             let (recs, st) = run(&arena, 160, 7);
             let got: f64 = (3..=ROUNDS).map(|r| (st.q80[r] / st.q25[r]).ln()).sum::<f64>() / (ROUNDS - 2) as f64;
             let mut gr = Growth::default();
@@ -173,7 +195,7 @@ fn calibrate(a: &[String]) {
     let mut best = (f64::MAX, 1.0);
     for y in [0.7, 0.85, 1.0, 1.15, 1.3, 1.5] {
         let c = Config { tier_yield: y, ..cfg.clone() };
-        let (recs, _) = run(&Arena::new(c, &pool, &fx), 160, 11);
+        let (recs, _) = run(&arena(c, &pool, &fx), 160, 11);
         let slope = tier_slope(&recs);
         println!("rendement d'un niveau d'avance x{y} : pente {slope:+.3} (réel -0,203)");
         if (slope + 0.203).abs() < best.0 {
@@ -182,7 +204,7 @@ fn calibrate(a: &[String]) {
     }
     cfg.tier_yield = best.1;
     fit_budget(&mut cfg, &re, &pool, &fx);
-    let (_, st) = run(&Arena::new(cfg.clone(), &pool, &fx), 200, 99);
+    let (_, st) = run(&arena(cfg.clone(), &pool, &fx), 200, 99);
     let mut out = String::from("| Tour | Boards réels | Réel q25 / médian / q80 | Labo q25 / médian / q80 | Niveau réel | Niveau labo |\n|---|---|---|---|---|---|\n");
     for r in 1..=ROUNDS {
         out.push_str(&format!(
@@ -199,7 +221,7 @@ fn calibrate(a: &[String]) {
 fn fit_budget(cfg: &mut Config, re: &Real, pool: &Pool, fx: &Effects) {
     for r in 1..=ROUNDS {
         for it in 0..4 {
-            let (_, st) = run(&Arena::new(cfg.clone(), pool, fx), 160, 1000 + (r * 10 + it) as u64 * 1000);
+            let (_, st) = run(&arena(cfg.clone(), pool, fx), 160, 1000 + (r * 10 + it) as u64 * 1000);
             if re.med[r].is_nan() || st.med[r].is_nan() {
                 break;
             }
@@ -216,7 +238,7 @@ fn fit_budget(cfg: &mut Config, re: &Real, pool: &Pool, fx: &Effects) {
         }
     }
     {
-        let (_, st) = run(&Arena::new(cfg.clone(), pool, fx), 200, 5);
+        let (_, st) = run(&arena(cfg.clone(), pool, fx), 200, 5);
         let err: f64 = (1..=ROUNDS).filter(|r| !re.med[*r].is_nan()).map(|r| (re.med[r] / st.med[r]).ln().abs()).sum::<f64>() / ROUNDS as f64;
         println!("budget calé : écart moyen x{:.3}", err.exp());
     }
@@ -268,13 +290,21 @@ fn run_lab(a: &[String]) {
     let dir = &a[1];
     let games: u64 = a[2].parse().unwrap();
     let cfg: Config = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/config.json")).unwrap()).unwrap();
-    let arena = Arena::new(cfg, &pool, &fx);
+    let arena = arena(cfg, &pool, &fx);
     let t0 = std::time::Instant::now();
     let mut recs = Vec::new();
     for g in 0..games {
         recs.extend(arena.play(1_000_000 + g).records);
     }
     println!("{games} parties, {} lignes, {:.1} s", recs.len(), t0.elapsed().as_secs_f64());
+    let (m, t, b) = (arena.from_measured.get(), arena.from_text.get(), arena.from_budget.get());
+    let all = (m + t + b).max(1.0);
+    println!(
+        "Stats gagnées hors combat : {:.0} % par les effets mesurés, {:.0} % par les textes des cartes, {:.0} % par le budget global",
+        100.0 * m / all,
+        100.0 * t / all,
+        100.0 * b / all
+    );
     let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/records.jsonl")).unwrap());
     for r in &recs {
         writeln!(f, "{}", serde_json::to_string(r).unwrap()).unwrap();
