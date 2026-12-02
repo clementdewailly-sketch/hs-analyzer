@@ -32,6 +32,8 @@ pub enum BgEvent {
     /// Découverte proposée, puis résolue
     DiscoverOffered(Discover),
     DiscoverChosen(Discover),
+    /// Effet d'une de mes cartes pendant le recrutement (cri de guerre, sort, fin de tour…)
+    TavernEffect(Box<super::tavernfx::Observed>),
 }
 
 fn hero_hp(h: &Entity) -> i64 {
@@ -75,6 +77,8 @@ pub struct BgTracker {
     discover: Option<Discover>,
     /// Découvertes résolues pendant ce tour (avant que le TurnRecord n'existe, ex. tour 1)
     discovers_done: Vec<Discover>,
+    /// Blocs du journal pendant le recrutement (effets de taverne mesurés)
+    blocks: super::tavernfx::Blocks,
     /// Événements en attente, vidés par le moteur
     pub events: Vec<BgEvent>,
 }
@@ -98,6 +102,7 @@ impl BgTracker {
             hero_choice: None,
             discover: None,
             discovers_done: Vec::new(),
+            blocks: Default::default(),
             events: Vec::new(),
         }
     }
@@ -329,6 +334,9 @@ impl BgTracker {
     }
 
     fn on_turn(&mut self, g: &Game, turn: i64) {
+        if let Some(o) = self.blocks.flush(self.turn) {
+            self.events.push(BgEvent::TavernEffect(Box::new(o)));
+        }
         // Une découverte sans réponse (choix automatique du jeu) ne reste pas affichée.
         if let Some(d) = self.discover.take() {
             self.discovers_done.push(d);
@@ -828,6 +836,20 @@ impl Listener for BgTracker {
             return;
         }
 
+        // Effets de taverne : variations d'attaque et de vie pendant un bloc d'une de mes cartes
+        if self.phase == "shop" && (tag == "ATK" || tag == "HEALTH") && e.cardtype() == "MINION" {
+            if let (Some(Val::Int(o)), Val::Int(n)) = (old, new) {
+                let dummy = g.other_pid().unwrap_or(-1);
+                let zone = e.zone();
+                if *n != *o && (zone == "PLAY" || zone == "HAND") {
+                    if e.controller() == local {
+                        self.blocks.change(id, tag == "ATK", n - o, false);
+                    } else if e.controller() == dummy && zone == "PLAY" {
+                        self.blocks.change(id, tag == "ATK", n - o, true);
+                    }
+                }
+            }
+        }
         if self.phase == "shop" {
             let dummy = g.other_pid().unwrap_or(-1);
             if e.controller() == dummy || (tag == "CONTROLLER" && matches!(old, Some(Val::Int(c)) if *c == dummy)) || tag == "COST" {
@@ -847,7 +869,22 @@ impl Listener for BgTracker {
         }
     }
 
+    fn on_block_end(&mut self, _g: &Game) {
+        if let Some(o) = self.blocks.end(self.turn) {
+            self.events.push(BgEvent::TavernEffect(Box::new(o)));
+        }
+    }
+
     fn on_block_start(&mut self, g: &Game, bt: &str, e: Option<u32>, target: Option<u32>) {
+        // Tous les blocs sont empilés (pour rester alignés d'une phase à l'autre) ; seuls ceux de
+        // mes cartes pendant le recrutement sont mesurés.
+        let src = e.and_then(|i| g.get(i)).filter(|_| self.phase == "shop");
+        let local = g.local_pid.unwrap_or(-1);
+        let card = src.map_or(String::new(), |s| s.card_id.clone());
+        let name = if card.is_empty() { String::new() } else { self.cards.read().map(|db| db.name(&card)).unwrap_or_default() };
+        if let Some(o) = self.blocks.start(card, name, bt, src.is_some_and(|s| s.controller() == local), self.turn) {
+            self.events.push(BgEvent::TavernEffect(Box::new(o)));
+        }
         if bt == "PLAY" && self.phase == "shop" {
             self.record_action(g, e, target);
         }

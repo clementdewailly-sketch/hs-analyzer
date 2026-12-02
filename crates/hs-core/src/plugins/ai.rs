@@ -133,6 +133,9 @@ impl Plugin for Ai {
             }
             BgEvent::HeroChosen(_) => ctx.clear(NAME, "heroes"),
             // Le simulateur est passé juste avant : on lit sa prédiction.
+            BgEvent::TavernEffect(o) => {
+                self.brain.lock().unwrap_or_else(|e| e.into_inner()).observe_tavern(o);
+            }
             BgEvent::CombatStart(snap) => {
                 self.scout(snap, ctx);
                 if !ctx.live {

@@ -52,7 +52,11 @@ pub struct CardDb {
 
 impl CardDb {
     pub fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        let list: Vec<Card> = serde_json::from_slice(bytes)?;
+        let mut list: Vec<Card> = serde_json::from_slice(bytes)?;
+        // Cartes du dernier patch absentes de HearthstoneJSON, tirées des données du jeu
+        let extra: Vec<Card> = serde_json::from_str(include_str!("cards_extra.json")).unwrap_or_default();
+        let known: std::collections::HashSet<String> = list.iter().map(|c| c.id.clone()).collect();
+        list.extend(extra.into_iter().filter(|c| !known.contains(&c.id)));
         let by_dbf: HashMap<i64, String> = list.iter().map(|c| (c.dbf_id, c.id.clone())).collect();
         let mut golden_to_base = HashMap::new();
         for c in &list {

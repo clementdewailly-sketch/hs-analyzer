@@ -14,6 +14,7 @@ pub mod advisor;
 pub mod pool;
 pub mod prior;
 pub mod projection;
+pub mod tavernfx;
 pub mod tracker;
 pub mod view;
 

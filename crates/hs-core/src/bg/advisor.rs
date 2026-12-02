@@ -388,6 +388,7 @@ fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     v += p.triples as f64 * (4.0 + inp.tier as f64);
     v += p.new_pairs as f64 * 0.8;
     v += synergy(&p.board);
+    v += tavern_effects(&p.board);
     // Des stats gardées servent aussi aux combats suivants.
     v += p.board.iter().map(|u| (u.m.atk + u.m.hp) as f64).sum::<f64>() * 0.05;
     // L'or restant ne vaut que s'il permet de relancer puis d'acheter.
@@ -396,6 +397,22 @@ fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
         v += rolls as f64 * 0.4;
     }
     v
+}
+
+/// Effets de taverne mesurés dans les vraies parties : ce que rapporte un cri de guerre (carte
+/// jouée ce tour) et un effet qui se déclenche à chaque tour (fin de tour, « quand vous… »).
+fn tavern_effects(board: &[Unit]) -> f64 {
+    use crate::bg::tavernfx::measured;
+    board
+        .iter()
+        .map(|u| {
+            let played = matches!(u.from, Origin::Offer(_) | Origin::Hand(_));
+            let now = if played { (measured(&u.card_id, "POWER", 2).unwrap_or(0.0) * 0.1).min(10.0) } else { 0.0 };
+            // Environ trois tours à venir, au même prix que les stats gardées
+            let later = measured(&u.card_id, "TRIGGER", 3).unwrap_or(0.0) * 3.0 * 0.05;
+            now + later.min(15.0)
+        })
+        .sum()
 }
 
 /// Synergies du board : chaque carte qui cite un type (« vos Murlocs », gemmes de sang…)

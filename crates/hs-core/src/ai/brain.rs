@@ -122,6 +122,9 @@ pub struct Brain {
     pub growth: crate::bg::projection::Growth,
     #[serde(default)]
     pub projections: ProjStat,
+    /// Ce que fait chaque carte pendant le recrutement, mesuré dans le journal
+    #[serde(default)]
+    pub tavern: crate::bg::tavernfx::Table,
     #[serde(skip)]
     dir: Option<PathBuf>,
 }
@@ -159,7 +162,14 @@ impl Brain {
         }
         b.dir = Some(dir.to_path_buf());
         crate::bg::projection::set_growth(b.growth.clone());
+        crate::bg::tavernfx::set_table(b.tavern.clone());
         b
+    }
+
+    /// Un effet de taverne observé.
+    pub fn observe_tavern(&mut self, o: &crate::bg::tavernfx::Observed) {
+        self.tavern.observe(o);
+        crate::bg::tavernfx::observe(o);
     }
 
     /// Un board adverse vu à ce tour : il enrichit les boards typiques.
@@ -526,6 +536,28 @@ impl Brain {
                 self.growth.quantile(t, 0.8),
                 self.growth.typical_size(t)
             ));
+        }
+
+        r.push_str("\n## Effets en taverne mesurés\n\n");
+        let mut fx: Vec<(&String, &crate::bg::tavernfx::Stat)> = self.tavern.0.iter().filter(|(_, s)| s.n >= 2 && s.atk + s.hp + s.shop != 0).collect();
+        if fx.is_empty() {
+            r.push_str("Pas encore assez d'effets observés.\n");
+        } else {
+            fx.sort_by(|a, b| (b.1.atk + b.1.hp).cmp(&(a.1.atk + a.1.hp)));
+            r.push_str("Stats données à tes serviteurs (et à la taverne) par déclenchement, d'après le journal.\n\n| Carte | Déclenchement | Vu | Stats / décl. | Cibles | Taverne | Tour moyen |\n|---|---|---|---|---|---|---|\n");
+            for (k, s) in fx.iter().take(40) {
+                let (id, kind) = k.split_once('|').unwrap_or((k, ""));
+                let kind = if kind == "POWER" { "jouée" } else { "déclenchée" };
+                let name = if s.name.is_empty() { id.to_string() } else { format!("{} ({id})", s.name) };
+                r.push_str(&format!(
+                    "| {name} | {kind} | {} | {:+.1} | {:.1} | {:+} | {:.1} |\n",
+                    s.n,
+                    s.per_trigger(),
+                    s.targets as f64 / s.n as f64,
+                    s.shop,
+                    s.turns as f64 / s.n as f64
+                ));
+            }
         }
 
         r.push_str(&format!("\n## Problèmes détectés ({})\n\n", issues.len()));

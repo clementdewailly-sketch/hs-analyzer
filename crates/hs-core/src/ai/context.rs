@@ -105,6 +105,27 @@ pub fn game_context(p: &Payload) -> String {
             out.push(format!("Sorts de taverne proposés : {}.", t.spells.join(", ")));
         }
     }
+    // Effets de taverne mesurés dans les vraies parties, pour les cartes en jeu
+    {
+        use crate::bg::tavernfx::measured;
+        let offers = s.tavern.as_ref().map_or(&[][..], |t| &t.offers[..]);
+        let mut seen = Vec::new();
+        let mut fx = Vec::new();
+        for m in s.board.iter().chain(&s.hand).chain(offers) {
+            if seen.contains(&m.card_id) {
+                continue;
+            }
+            seen.push(m.card_id.clone());
+            for (kind, label) in [("POWER", "quand elle est jouée"), ("TRIGGER", "à chaque déclenchement")] {
+                if let Some(v) = measured(&m.card_id, kind, 2).filter(|v| v.abs() >= 1.0) {
+                    fx.push(format!("{} {label} ≈ {v:+.0} stats", m.name));
+                }
+            }
+        }
+        if !fx.is_empty() {
+            out.push(format!("Effets de taverne mesurés dans tes parties : {}.", fx.join(" ; ")));
+        }
+    }
     if let Some(rec) = find(p, "tavern", "plan").map(|d| &d["rec"]).filter(|r| r["turn"] == s.turn) {
         let steps: Vec<String> = rec["best"]["steps"]
             .as_array()
