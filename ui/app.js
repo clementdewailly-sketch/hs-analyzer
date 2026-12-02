@@ -7,6 +7,7 @@ const invoke = (cmd, args) => (TAURI ? TAURI.core.invoke(cmd, args) : Promise.re
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pct = (x) => Math.round((x || 0) * 100);
+const dec = (x) => (x || 0).toFixed(1).replace(".", ",");
 const icon = (id, cls = "") => `<svg class="${cls}" aria-hidden="true"><use href="#${id}"/></svg>`;
 const fr = (x, d = 1) => x.toFixed(d).replace(".", ",");
 const num = (n) => n.toLocaleString("fr-FR");
@@ -102,7 +103,7 @@ function render(p) {
   // fin de l'animation (le tour suivant) pour ne rien gâcher.
   const fighting = s.phase === "combat" && fight && fight.data.turn === s.turn;
 
-  renderFacts(s);
+  renderFacts(s, find);
   renderBartender(s);
   renderLobby(s, find("tavern", "lobby"));
   renderStage(s, adv, fight, fighting);
@@ -122,13 +123,23 @@ function render(p) {
     .map((a) => `<div class="note ${esc(a.level)}"><h3>${esc(a.title)}</h3><p>${esc(a.text)}</p></div>`).join(""));
 }
 
-function renderFacts(s) {
+function renderFacts(s, find) {
   const picking = !!s.hero_choice;
   const turn = s.phase === "over" || picking ? "" : `<span class="fact">Tour <b>${s.turn}</b></span>`;
   setHTML($("facts"), `<span class="phase">${picking ? "Choix du héros" : PHASE[s.phase] || ""}</span>${turn}
     <span class="fact" title="Niveau de taverne">${icon("i-star", "star")}<b>${s.tier || "–"}</b></span>
     <span class="fact" title="Pièces d'or">${icon("i-coin", "coin")}<b>${s.gold}</b></span>
+    ${forecastFact(s, find)}
     ${s.duo ? `<span class="phase duo" title="Les conseils sont calculés comme en solo pour l'instant">Mode Duo, conseils approximatifs</span>` : ""}`);
+}
+
+// Place prévue par le labo pour le board du dernier combat
+function forecastFact(s, find) {
+  const f = find("lab", "forecast");
+  if (!f || s.phase === "over" || s.duo || f.data.turn < s.turn - 1) return "";
+  const d = f.data;
+  const tip = `Au labo, les joueurs dans ta situation (tour ${d.turn}, board plus fort que ${Math.round(d.strength * 100)} % des boards typiques, mêmes PV) finissent en moyenne ${dec(d.place)}e, top 4 dans ${Math.round(d.top4 * 100)} % des cas. ${d.n} joueurs comparables sur ${d.games} parties simulées.`;
+  return `<span class="fact forecast" title="${esc(tip)}">Place prévue <b>${dec(d.place)}</b><small>top 4 : ${Math.round(d.top4 * 100)} %</small></span>`;
 }
 
 // Le portrait du tavernier choisi dans le jeu (Bob ou un de ses costumes).
@@ -405,8 +416,31 @@ function renderAi(ai, idle) {
 }
 
 // --- Bob, l'assistant conversationnel (modèle local via Ollama) -----------------------
-const bob = { status: null, log: [], current: null, comment: { turn: -1, id: null, text: "" }, pulling: false };
-const BOB_CHIPS = ["Qu'est-ce que j'achète ?", "Je monte de niveau ?", "Pourquoi j'ai perdu ce combat ?", "Comment se passe ma partie ?", "Quel héros je prends ?"];
+const bob = { status: null, log: [], current: null, comment: { turn: -1, id: null, text: "" }, pulling: false, questions: [] };
+
+// Questions toutes prêtes : l'app y répond elle-même, avec ou sans Ollama.
+async function bobQuestions() {
+  if (bob.questions.length) return;
+  try {
+    bob.questions = await invoke("bob_questions");
+  } catch {
+    bob.questions = [];
+  }
+  renderBobLog();
+}
+
+async function bobQuick(id, question) {
+  if (bob.current) return;
+  bob.log.push({ role: "user", content: question });
+  let content;
+  try {
+    content = await invoke("bob_quick", { id });
+  } catch (e) {
+    content = `Je n'arrive pas à répondre : ${e}`;
+  }
+  bob.log.push({ role: "bob", content });
+  renderBobLog();
+}
 
 async function bobRefresh() {
   try {
@@ -425,8 +459,7 @@ function renderBobSetup() {
   $("bob-form").classList.toggle("off", !ready);
   if (ready) return;
   if (!st || !st.running) {
-    setHTML(box, `<p><b>Pour que je cause, il me faut Ollama</b>, gratuit, qui me fait tourner sur ta carte graphique.</p>
-      <ol><li>Installe-le depuis <code>ollama.com</code>.</li><li>Il démarre tout seul avec Windows.</li><li>Reviens ici et clique sur Vérifier.</li></ol>
+    setHTML(box, `<p>Choisis une question ci-dessous, j'y réponds tout de suite. <b>Pour discuter librement</b>, il me faut Ollama (gratuit) : installe-le depuis <code>ollama.com</code>, puis clique sur Vérifier.</p>
       <button type="button" data-bob="check">Vérifier</button>`);
   } else if (bob.pulling) {
     setHTML(box, `<p>Je télécharge ma cervelle (${esc(st.model)})…</p><div class="bar"><i id="bob-pull-bar"></i></div><p class="hint" id="bob-pull-text"></p>`);
@@ -439,7 +472,7 @@ function renderBobSetup() {
 function renderBobLog() {
   setHTML($("bob-log"), bob.log.map((m) => `<li class="from-${m.role}${m.pending ? " pending" : ""}${m.error ? " error" : ""}">${esc(m.content) || (m.pending ? "…" : "")}</li>`).join(""));
   $("bob-log").scrollTop = $("bob-log").scrollHeight;
-  setHTML($("bob-chips"), BOB_CHIPS.map((c) => `<button type="button" class="chip-q">${esc(c)}</button>`).join(""));
+  setHTML($("bob-chips"), bob.questions.map(([id, q]) => `<button type="button" class="chip-q" data-q="${esc(id)}">${esc(q)}</button>`).join(""));
 }
 
 async function bobAsk(question) {
@@ -465,11 +498,22 @@ async function bobComment(s, adv) {
     bob.comment.text = "";
     show(el, false);
   }
-  if (!st || !st.ready || !st.comments || s.phase !== "shop" || bob.comment.turn === s.turn) return;
+  if ((st && !st.comments) || s.phase !== "shop" || bob.comment.turn === s.turn) return;
   const plan = adv.find((a) => a.plugin === "tavern" && a.key === "plan");
   const odds = adv.find((a) => a.plugin === "tavern" && a.key === "odds");
   if (!plan || plan.data.rec.turn !== s.turn || (odds && odds.ts > plan.ts)) return;
   bob.comment.turn = s.turn;
+  // Sans Ollama : la réponse toute prête de l'app sur le plan du tour
+  if (!st || !st.ready) {
+    try {
+      bob.comment.text = await invoke("bob_quick", { id: "plan" });
+      $("plan-bob").textContent = bob.comment.text;
+      show($("plan-bob"), true);
+    } catch {
+      /* pas de commentaire ce tour */
+    }
+    return;
+  }
   try {
     bob.comment.id = await invoke("bob_ask", { question: "En une ou deux phrases, avec ton style, dis-moi quoi faire ce tour-ci en t'appuyant sur le plan conseillé.", history: [] });
   } catch {
@@ -513,6 +557,7 @@ function bobToggle(open) {
   $("bob-open").setAttribute("aria-expanded", String(open));
   document.body.classList.toggle("bob-on", open);
   if (open) {
+    bobQuestions();
     bobRefresh();
     renderBobLog();
     setTimeout(() => $("bob-q").focus(), 50);
@@ -528,7 +573,7 @@ $("bob-form").addEventListener("submit", (e) => {
 });
 $("bob-chips").addEventListener("click", (e) => {
   const b = e.target.closest(".chip-q");
-  if (b) bobAsk(b.textContent);
+  if (b) bobQuick(b.dataset.q, b.textContent);
 });
 $("bob-setup").addEventListener("click", async (e) => {
   const what = e.target.closest("[data-bob]") && e.target.closest("[data-bob]").dataset.bob;
@@ -544,11 +589,27 @@ $("bob-save").addEventListener("click", async () => {
   bobRefresh();
 });
 
+// --- Labo -------------------------------------------------------------------------
+async function labRefresh() {
+  try {
+    const st = await invoke("lab_status");
+    $("lab-on").checked = st.enabled;
+    $("lab-status").textContent = `${st.games.toLocaleString("fr-FR")} parties simulées${st.enabled ? (st.running ? ", en cours" : ", démarre bientôt") : ", en pause"}`;
+  } catch {
+    $("lab-status").textContent = "";
+  }
+}
+$("lab-on").addEventListener("change", async () => {
+  await invoke("lab_settings", { enabled: $("lab-on").checked }).catch(() => {});
+  labRefresh();
+});
+
 // --- Réglages -----------------------------------------------------------------------
 $("settings-btn").addEventListener("click", () => {
   const open = $("settings").hidden;
   $("settings").hidden = !open;
   $("settings-btn").setAttribute("aria-expanded", String(open));
+  if (open) labRefresh();
 });
 $("hs-dir-save").addEventListener("click", async () => {
   try {

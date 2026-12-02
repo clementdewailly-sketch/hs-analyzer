@@ -141,6 +141,7 @@ impl Plugin for Ai {
             }
             BgEvent::CombatStart(snap) => {
                 self.scout(snap, ctx);
+                forecast(snap, ctx);
                 if !ctx.live {
                     return;
                 }
@@ -213,4 +214,22 @@ impl Plugin for Ai {
             _ => {}
         }
     }
+}
+
+/// Place prévue par le labo pour mon board de ce tour (parties solo).
+fn forecast(snap: &CombatSnapshot, ctx: &mut Ctx) {
+    if snap.duo.is_some() || snap.my_board.is_empty() {
+        return;
+    }
+    let avg = projection::avg_stats(&snap.my_board);
+    let hp = snap.me.as_ref().map_or(30, |h| h.hp as i32);
+    let Some((place, top4, strength, n, games)) = crate::lab::forecast::predict(snap.turn, avg, hp) else { return };
+    ctx.advise(
+        "lab",
+        "forecast",
+        "Place prévue".into(),
+        format!("Les joueurs dans ta situation au labo finissent en moyenne {place:.1}e (top 4 : {:.0} %).", top4 * 100.0),
+        "info",
+        json!({ "kind": "forecast", "turn": snap.turn, "place": place, "top4": top4, "strength": strength, "n": n, "games": games }),
+    );
 }

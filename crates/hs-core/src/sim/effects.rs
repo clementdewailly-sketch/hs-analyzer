@@ -107,6 +107,19 @@ pub enum Fx {
     GeomagusRoogug,
     /// Jeton Scarabée (reçoit les bonus « Scarabées » de la partie)
     Beetle,
+    /// Carte non codée dont l'effet de combat est lu dans son texte (approximation)
+    Text,
+    // --- Saison 15 (v0.9)
+    FuriousAbomination,
+    DeflectOBot,
+    CorruptedTormentor,
+    EmergingEyestalk,
+    MonstrousMacaw,
+    BloodsnoutWarlord,
+    CryptStalker,
+    RuthlessOverseer,
+    CatacombCrasher,
+    SaroniteColossus,
 }
 
 use Fx::*;
@@ -124,6 +137,16 @@ const TABLE: &[(&str, Fx)] = &[
     ("BG26_867", ThreeLilQuilboar),
     ("BG37_014", LandUpheaver),
     ("BG32_822", FireforgedEvoker),
+    ("BG30_124", FuriousAbomination),
+    ("BGS_071", DeflectOBot),
+    ("BG37_049", CorruptedTormentor),
+    ("BG37_050", EmergingEyestalk),
+    ("BGS_078", MonstrousMacaw),
+    ("BG33_884", BloodsnoutWarlord),
+    ("BG37_042", CryptStalker),
+    ("BG37_510", RuthlessOverseer),
+    ("BG30_129", CatacombCrasher),
+    ("BG37_039", SaroniteColossus),
     ("BG29_611", CordPuller),
     ("BG29_888", GlimGuardian),
     ("BG31_803", BuzzingVermin),
@@ -315,6 +338,15 @@ const TABLE: &[(&str, Fx)] = &[
 /// Serviteurs du pool sans effet de combat (effets de taverne, de main, de coéquipier, ou
 /// simples mots-clés déjà gérés par le moteur).
 const NO_COMBAT_EFFECT: &[&str] = &[
+    // Chronodistordus sans effet sur le combat en cours (or, gemmes et récompenses pour plus tard, taverne)
+    "BG34_Giant_082",
+    "BG34_Giant_602",
+    "BG34_Giant_596",
+    "BG37_Giant_231",
+    "BG37_Giant_815",
+    "BG34_Giant_305",
+    "BG34_Giant_069",
+    "BG34_Giant_208",
     // Saison 15 (37.2) : missions, « Activer », cris de guerre, fin de tour, cartes données en main
     "BG28_590", "BG37_238", "BG37_400", "BG_CFM_315", "BG26_159", "BG30_103", "BG35_432", "BG37_001",
     "BG37_005", "BG37_009", "BG37_031", "BG37_041", "BG37_314", "BG37_325", "BG_TTN_401", "BG25_032",
@@ -378,6 +410,8 @@ pub struct Effects {
     sdn: HashMap<&'static str, [i32; 4]>,
     /// Serviteurs du pool à râle d'agonie (pour Ghastcoiler)
     dr_pool: Vec<String>,
+    /// Effets de combat lus dans le texte des cartes non codées
+    texts: HashMap<String, crate::bg::cardtext::CombatText>,
 }
 
 impl Default for Effects {
@@ -395,6 +429,7 @@ impl Effects {
             cards: HashMap::new(),
             sdn: defaults::SDN.iter().copied().collect(),
             dr_pool: Vec::new(),
+            texts: HashMap::new(),
         };
         for (id, atk, hp, tier, races, flags) in defaults::MINIONS {
             let races = super::engine::race_bits(&races.split(',').collect::<Vec<_>>());
@@ -406,6 +441,27 @@ impl Effects {
         fx.dr_pool.sort();
         fx.build_protos();
         fx
+    }
+
+    /// Lit dans les textes l'effet de combat des cartes que le simulateur ne connaît pas
+    /// (râle d'agonie, début du combat : invocations, stats, dégâts).
+    pub fn load_texts<'t>(&mut self, cards: impl Iterator<Item = (&'t str, &'t str)>) {
+        let mut texts = HashMap::new();
+        for (id, text) in cards {
+            if self.table.contains_key(id) || self.golden_to_base.contains_key(id) {
+                continue;
+            }
+            if let Some(t) = crate::bg::cardtext::parse_combat(text, self.sdn_of(id)) {
+                texts.insert(id.to_string(), t);
+            }
+        }
+        self.texts = texts;
+        self.build_protos();
+    }
+
+    /// Effet de combat lu dans le texte d'une carte (version normale).
+    pub fn combat_text(&self, id: &str) -> Option<&crate::bg::cardtext::CombatText> {
+        self.texts.get(self.base_id(id))
     }
 
     /// Prépare une fois pour toutes un exemplaire de chaque carte (invocations rapides).
@@ -434,7 +490,12 @@ impl Effects {
     }
 
     pub fn fx_of(&self, id: &str) -> Fx {
-        self.table.get(self.base_id(id)).copied().unwrap_or(Unknown)
+        let base = self.base_id(id);
+        match self.table.get(base) {
+            Some(f) => *f,
+            None if self.texts.contains_key(base) => Text,
+            None => Unknown,
+        }
     }
 
     pub fn is_golden_id(&self, id: &str) -> bool {
@@ -449,6 +510,14 @@ impl Effects {
     pub fn random_pool_minion(&self, tier: i32, rng: &mut rand::rngs::SmallRng) -> Option<String> {
         let ids: Vec<&String> = self.cards.iter().filter(|(_, c)| c.flags & F_POOL != 0 && c.tier == tier).map(|(id, _)| id).collect();
         use rand::seq::SliceRandom;
+        ids.choose(rng).map(|s| s.to_string())
+    }
+
+    /// Serviteur aléatoire du pool d'un type, jusqu'à un niveau donné.
+    pub fn random_pool_race(&self, races: u16, max_tier: i32, rng: &mut rand::rngs::SmallRng) -> Option<String> {
+        use rand::seq::SliceRandom;
+        let mut ids: Vec<&String> = self.cards.iter().filter(|(_, c)| c.flags & F_POOL != 0 && c.tier <= max_tier && c.races & races != 0).map(|(id, _)| id).collect();
+        ids.sort();
         ids.choose(rng).map(|s| s.to_string())
     }
 
@@ -488,7 +557,7 @@ impl Effects {
             }
         }
         let flags = self.cards.get(&*m.card_id).map_or(0, |c| c.flags);
-        m.has_dr = flags & F_DR != 0 || is_deathrattle(m.fx);
+        m.has_dr = flags & F_DR != 0 || is_deathrattle(m.fx) || self.combat_text(&m.card_id).is_some_and(|t| t.when == crate::bg::cardtext::When::Deathrattle);
         m.rally = m.rally || flags & F_RALLY != 0 || is_rally(m.fx);
         if m.fx == BladeCollector {
             m.cleave = true;
@@ -599,7 +668,8 @@ fn is_deathrattle(fx: Fx) -> bool {
 fn is_rally(fx: Fx) -> bool {
     matches!(
         fx,
-        GlimGuardian
+        MonstrousMacaw
+            | GlimGuardian
             | TuskedCamper
             | FlitteringBat
             | Bonker
@@ -780,6 +850,10 @@ pub fn start_of_combat(c: &mut Combat, first: usize) {
                         }
                     }
                 }
+                Text => {
+                    let pos = c.idx(side, uid).unwrap_or(0);
+                    text_effect(c, side, &m, pos + 1, crate::bg::cardtext::When::StartOfCombat);
+                }
                 _ => {}
             }
         }
@@ -794,6 +868,16 @@ pub fn start_of_combat(c: &mut Combat, first: usize) {
 pub fn rally(c: &mut Combat, side: usize, a: u32, t: u32) {
     let Some(m) = c.get(side, a).cloned() else { return };
     let enemy = 1 - side;
+    if m.fx == MonstrousMacaw {
+        // Râle d'agonie le plus à gauche (sauf le sien), une fois (deux si doré)
+        let left = c.boards[side].iter().enumerate().find(|(_, x)| x.alive() && x.has_dr && x.uid != a).map(|(i, x)| (i, x.clone()));
+        if let Some((i, dr)) = left {
+            for _ in 0..m.g() {
+                deathrattle(c, side, &dr, i + 1);
+            }
+        }
+        return;
+    }
     match m.fx {
         GlimGuardian => c.buff(side, a, v(&m, 0, 1), 0),
         TuskedCamper => c.play_gems(side, a, m.g()),
@@ -902,6 +986,11 @@ pub fn on_friendly_attack(c: &mut Combat, side: usize, a: u32, _t: u32) {
             ProdigiousTusker if uid != a => c.play_gems(side, a, f.g()),
             RoaringRecruiter if uid != a && att.is_race("DRAGON") => c.buff(side, a, v(&f, 0, 2), v(&f, 1, 2)),
             CageGnawer if att.is_race("BEAST") => buff_all(c, side, |x| x.is_race("BEAST"), v(&f, 0, 1), v(&f, 1, 1)),
+            BloodsnoutWarlord if att.is_race("QUILBOAR") => {
+                for u in c.alive(side) {
+                    c.play_gems(side, u, v(&f, 0, 1));
+                }
+            }
             _ => {}
         }
     }
@@ -978,6 +1067,9 @@ pub fn on_friendly_death(c: &mut Combat, side: usize, dead: &Minion) {
         let need = match fx {
             RelentlessDeflector => v(&f, 0, 3),
             EternalTycoon => v(&f, 0, 5),
+            RuthlessOverseer => v(&f, 0, 3),
+            // Mission : « Encore {0} » morts alliées, une seule fois
+            CryptStalker if f.uses == 0 => v(&f, 0, 4),
             _ => continue,
         };
         let Some(m) = c.get_mut(side, uid) else { continue };
@@ -988,6 +1080,20 @@ pub fn on_friendly_death(c: &mut Combat, side: usize, dead: &Minion) {
         m.avenge = 0;
         match fx {
             RelentlessDeflector => c.give_divine_shield(side, uid),
+            RuthlessOverseer => {
+                let target = c.boards[1 - side].iter().filter(|x| x.alive()).max_by_key(|x| x.hp).map(|x| x.uid);
+                if let Some(t) = target {
+                    c.damage(Some((side, uid)), 1 - side, t, f.atk);
+                }
+            }
+            CryptStalker => {
+                let a = v(&f, 1, 1);
+                c.sides[side].undead_atk += a;
+                buff_all(c, side, |x| x.is_race("UNDEAD"), a, 0);
+                if let Some(x) = c.get_mut(side, uid) {
+                    x.uses = 1;
+                }
+            }
             EternalTycoon => {
                 let id = if f.golden { "BG25_008_G" } else { "BG25_008" };
                 let knight = c.fx.make(id);
@@ -1144,7 +1250,60 @@ pub fn deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool 
                 c.summon(side, x, pos + i);
             }
         }
+        Text => {
+            if !text_effect(c, side, m, pos, crate::bg::cardtext::When::Deathrattle) {
+                return m.has_dr;
+            }
+        }
         _ => return m.has_dr,
+    }
+    true
+}
+
+/// Effet de combat lu dans le texte d'une carte non codée.
+fn text_effect(c: &mut Combat, side: usize, m: &Minion, pos: usize, when: crate::bg::cardtext::When) -> bool {
+    use crate::bg::cardtext::Target;
+    let Some(t) = c.fx.combat_text(&m.card_id).cloned().filter(|t| t.when == when) else { return false };
+    let g = m.g();
+    if let Some((n, a, h)) = t.summon {
+        for i in 0..(n * g).max(0) {
+            let token = if a > 0 {
+                Some(c.fx.token(&format!("{}t", c.fx.base_id(&m.card_id)), a * g, h * g))
+            } else if t.summon_race != 0 {
+                let tier = c.sides[side].tier.clamp(1, 6);
+                c.fx.random_pool_race(t.summon_race, tier, c.rng).map(|id| c.fx.make(&id))
+            } else {
+                c.fx.random_pool_minion(t.summon_tier.max(1), c.rng).map(|id| c.fx.make(&id))
+            };
+            if let Some(tok) = token {
+                c.summon(side, tok, pos + i as usize);
+            }
+        }
+    }
+    if let Some((a, h, target)) = t.buff {
+        let (a, h) = (a * g, h * g);
+        match target {
+            Target::All | Target::Shop => buff_all(c, side, |_| true, a, h),
+            Target::Race(r) => buff_all(c, side, |x| x.races & (r | (1 << 11)) != 0, a, h),
+            Target::Myself => {
+                if let Some(me) = c.get(side, m.uid).filter(|x| x.alive()).map(|x| x.uid) {
+                    c.buff(side, me, a, h);
+                }
+            }
+            Target::One | Target::Adjacent => {
+                for _ in 0..if target == Target::Adjacent { 2 } else { 1 } {
+                    if let Some(u) = c.random_where(side, |x| x.alive()) {
+                        c.buff(side, u, a, h);
+                    }
+                }
+            }
+        }
+    }
+    if let Some((dmg, all)) = t.damage {
+        let foes = if all { c.alive(1 - side) } else { c.random_where(1 - side, |x| x.alive()).into_iter().collect() };
+        for u in foes {
+            c.damage(Some((side, m.uid)), 1 - side, u, dmg * g);
+        }
     }
     true
 }
@@ -1207,6 +1366,13 @@ pub fn on_summon(c: &mut Combat, side: usize, s: u32) {
                     x.sdn[1] = a + 1;
                 }
             }
+            FuriousAbomination => c.buff(side, s, 3 * f.g(), 3 * f.g()),
+            DeflectOBot if new.is_race("MECHANICAL") => {
+                c.buff(side, uid, v(&f, 0, 2), 0);
+                c.give_divine_shield(side, uid);
+            }
+            CorruptedTormentor if new.is_race("ABERRATION") => c.buff(side, s, v(&f, 0, 1), 0),
+            EmergingEyestalk if new.is_race("ABERRATION") => c.buff(side, uid, v(&f, 0, 1), v(&f, 1, 1)),
             StalwartKodo if f.uses > 0 => {
                 let k = if f.golden { 3 } else { 2 };
                 c.buff(side, s, f.atk * k, f.hp * k);
@@ -1441,6 +1607,23 @@ pub fn hero_on_summon(c: &mut Combat, side: usize, uid: u32) {
         c.buff(side, uid, 1, 2);
         if let Some(m) = c.get_mut(side, uid) {
             m.taunt = true;
+        }
+    }
+}
+
+/// Une invocation impossible faute de place.
+pub fn on_overflow(c: &mut Combat, side: usize) {
+    for (uid, fx) in snapshot(c, side) {
+        let Some(f) = c.get(side, uid).cloned().filter(|x| x.alive()) else { continue };
+        match fx {
+            CatacombCrasher => buff_all(c, side, |_| true, v(&f, 0, 1), v(&f, 1, 1)),
+            SaroniteColossus => {
+                let top = c.boards[side].iter().filter(|x| x.alive()).max_by_key(|x| x.hp).map(|x| x.uid);
+                if let Some(t) = top {
+                    c.buff(side, t, v(&f, 0, 2), v(&f, 1, 2));
+                }
+            }
+            _ => {}
         }
     }
 }

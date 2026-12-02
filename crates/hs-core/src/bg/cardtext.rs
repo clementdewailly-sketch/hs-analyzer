@@ -234,6 +234,87 @@ pub fn parse(text: &str, sdn: [i32; 4]) -> Option<TextFx> {
     (!empty).then_some(fx)
 }
 
+/// Moment d'un effet de combat lu dans le texte.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum When {
+    Deathrattle,
+    StartOfCombat,
+}
+
+/// Effet de combat lu dans le texte (pour les cartes que le simulateur ne connaît pas).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CombatText {
+    pub when: When,
+    /// Invocation : nombre, stats (0/0 = serviteur aléatoire du niveau `tier` ou du type `summon_race`)
+    pub summon: Option<(i32, i32, i32)>,
+    pub summon_tier: i32,
+    /// Invocation de serviteurs aléatoires d'un type (bits)
+    pub summon_race: u16,
+    /// Stats données à mes serviteurs
+    pub buff: Option<(i32, i32, Target)>,
+    /// Dégâts : montant, à tous les serviteurs adverses (sinon un aléatoire)
+    pub damage: Option<(i32, bool)>,
+}
+
+/// Lit un râle d'agonie ou un effet de début de combat dans le texte d'une carte.
+pub fn parse_combat(text: &str, sdn: [i32; 4]) -> Option<CombatText> {
+    let t = clean(text, sdn);
+    let (when, start) = if let Some(p) = t.find("râle d'agonie") {
+        (When::Deathrattle, p)
+    } else if let Some(p) = t.find("début du combat") {
+        (When::StartOfCombat, p)
+    } else {
+        return None;
+    };
+    // Seulement la phrase de l'effet (jusqu'au point suivant)
+    let rest = &t[start..];
+    let e = &rest[..rest.find('.').unwrap_or(rest.len())];
+    let mut out = CombatText { when, summon: None, summon_tier: 0, summon_race: 0, buff: None, damage: None };
+    if let Some(p) = e.find("invoque") {
+        let n = e[p..].split_whitespace().nth(1).and_then(number_word).unwrap_or(1.0) as i32;
+        if let Some(q) = e[p..].find('/') {
+            let left: String = e[p..p + q].chars().rev().take_while(|c| c.is_ascii_digit()).collect::<String>().chars().rev().collect();
+            let right = num_after(&e[p + q + 1..]).map_or(0, |x| x.0);
+            if let Ok(a) = left.parse::<i32>() {
+                out.summon = Some((n, a, right.max(1)));
+            }
+        } else if let Some(q) = e[p..].find("de niveau ") {
+            if let Some((tier, _)) = num_after(&e[p + q + 10..]) {
+                out.summon = Some((n, 0, 0));
+                out.summon_tier = tier;
+            }
+        } else {
+            // « vous invoquez et obtenez 2 Pirates aléatoires », « une création morte-vivante aléatoire »
+            let tail = e[p..].replace("morte-vivante", "mort-vivant");
+            let race = RACE_WORDS.iter().filter(|(w, _)| tail.contains(w)).fold(0u16, |acc, (_, r)| acc | race_bit(r));
+            if race != 0 && tail.contains("aléatoire") {
+                let n = tail.split_whitespace().find_map(number_word).unwrap_or(1.0) as i32;
+                out.summon = Some((n, 0, 0));
+                out.summon_race = race;
+            }
+        }
+    }
+    if let Some((a, h, _)) = stats(e) {
+        let race = RACE_WORDS.iter().filter(|(w, _)| e.contains(&format!("vos {w}"))).fold(0u16, |acc, (_, r)| acc | race_bit(r));
+        let target = if race != 0 {
+            Target::Race(race)
+        } else if e.contains("vos serviteurs") || e.contains("vos autres serviteurs") {
+            Target::All
+        } else if e.contains("adjacent") {
+            Target::Adjacent
+        } else {
+            Target::One
+        };
+        out.buff = Some((a, h, target));
+    }
+    if let Some(p) = e.find("inflige ") {
+        if let Some((n, _)) = num_after(&e[p + 8..]) {
+            out.damage = Some((n, e.contains("à tous les serviteurs")));
+        }
+    }
+    (out.summon.is_some() || out.buff.is_some() || out.damage.is_some()).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +336,13 @@ mod tests {
         // Accents près des bornes de la fenêtre autour des stats : pas de coupure au milieu d'un caractère
         let long = format!("{}À la fin de votre tour, donne +1/+1 à vos serviteurs{}", "é".repeat(40), "à".repeat(40));
         assert!(parse(&long, [0; 4]).is_some());
+        let c = parse_combat("<b>Râle d’agonie :</b> invoque deux singes {0}/{1}.", [2, 3, 0, 0]).unwrap();
+        assert_eq!((c.when, c.summon), (When::Deathrattle, Some((2, 2, 3))));
+        let c = parse_combat("<b>Début du combat :</b> inflige {0} points de dégâts à un serviteur adverse aléatoire.", [4, 0, 0, 0]).unwrap();
+        assert_eq!((c.when, c.damage), (When::StartOfCombat, Some((4, false))));
+        let c = parse_combat("Râle d’agonie : donne +{0}/+{1} à vos Démons.", [1, 2, 0, 0]).unwrap();
+        assert_eq!(c.buff, Some((1, 2, Target::Race(race_bit("DEMON")))));
+        let c = parse_combat("Râle d’agonie_: vous invoquez et obtenez {0}_Pirates aléatoires.", [2, 0, 0, 0]).unwrap();
+        assert_eq!((c.summon, c.summon_race), (Some((2, 0, 0)), race_bit("PIRATE")));
     }
 }

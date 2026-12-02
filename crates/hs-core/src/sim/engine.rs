@@ -290,6 +290,7 @@ impl<'a> Combat<'a> {
     /// Invoque un serviteur. Renvoie son identifiant (None si le board est plein).
     pub fn summon(&mut self, side: usize, m: Minion, pos: usize) -> Option<u32> {
         if self.boards[side].len() >= MAX_BOARD {
+            effects::on_overflow(self, side);
             return None;
         }
         let m = if m.prepared { m } else { self.fx.prepare(m) };

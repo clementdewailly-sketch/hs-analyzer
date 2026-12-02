@@ -478,3 +478,38 @@ fn duo_teammate_takes_over_and_dogpiles() {
     let r = simulate(&me, &opp, &fx, 200, 0, Some(3));
     assert_eq!(r.loss, 1.0);
 }
+
+// --- Saison 15 (v0.9) ---------------------------------------------------------------
+#[test]
+fn furious_abomination_buffs_summons_and_crasher_buffs_on_overflow() {
+    let fx = Effects::new();
+    with_combat(vec![card(&fx, "BG30_124"), m(1, 1)], vec![m(1, 1)], |c| {
+        let id = c.summon(0, Minion::new("Y", 1, 1), 2).unwrap();
+        let s = c.get(0, id).unwrap();
+        assert_eq!((s.atk, s.hp), (4, 4));
+    });
+    let mut board = vec![card(&fx, "BG30_129")];
+    board.extend((0..6).map(|_| m(1, 1)));
+    with_combat(board, vec![m(1, 1)], |c| {
+        assert!(c.summon(0, Minion::new("Y", 1, 1), 0).is_none(), "board plein");
+        assert!(c.boards[0].iter().all(|x| x.atk > 1 && x.hp > 1), "tout le board gagne des stats");
+    });
+}
+
+#[test]
+fn ruthless_overseer_avenges_on_the_biggest_enemy() {
+    let fx = Effects::new();
+    let mut overseer = card(&fx, "BG37_510");
+    overseer.sdn = [1, 0, 0, 0];
+    with_combat(vec![overseer, m(1, 1)], vec![m(1, 30), m(1, 5)], |c| {
+        let victim = c.boards[0][1].uid;
+        c.destroy(0, victim);
+        c.resolve_deaths();
+        let big = c.boards[1].iter().find(|x| x.atk == 1 && x.hp < 30 && x.hp > 5);
+        assert!(
+            big.is_some(),
+            "le serviteur aux PV les plus élevés a pris les dégâts : {:?}",
+            c.boards[1].iter().map(|x| x.hp).collect::<Vec<_>>()
+        );
+    });
+}

@@ -11,6 +11,8 @@
 //! de stats » est réparti sur le board ; il est calé pour que les boards du labo ressemblent à ceux
 //! observés dans les vraies parties (`calibrate`).
 
+pub mod forecast;
+
 use std::collections::HashMap;
 
 use rand::rngs::SmallRng;
@@ -631,6 +633,23 @@ impl<'a> Arena<'a> {
             m.atk += (s * 0.45).round() as i32;
             m.hp += (s * 0.55).round() as i32;
         }
+    }
+}
+
+impl Arena<'_> {
+    /// Une partie de plus pour la place prévue : chaque joueur, à chaque tour, avec la force de
+    /// son board et ses PV, et la place où il a fini.
+    pub fn feed(&self, f: &mut forecast::Forecast, game: u64) {
+        let g = crate::bg::projection::growth();
+        for r in self.play(game).records.iter().filter(|r| r.size > 0) {
+            f.add(r.round as i64, forecast::strength_with(&g, r.round as i64, r.avg), r.hp, r.placement);
+        }
+        f.games += 1;
+    }
+
+    /// Le labo tel qu'il est calé dans le dépôt (tools/lab/config.json).
+    pub fn default_config() -> Config {
+        serde_json::from_str(include_str!("../../../../tools/lab/config.json")).unwrap_or_default()
     }
 }
 

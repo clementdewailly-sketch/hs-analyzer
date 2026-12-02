@@ -2,6 +2,7 @@
 
 mod bob;
 mod cards;
+mod labo;
 mod learn;
 mod settings;
 mod watch;
@@ -52,6 +53,37 @@ fn bob_status(state: State<AppState>) -> bob::BobStatus {
 #[tauri::command]
 fn bob_ask(app: AppHandle, state: State<AppState>, question: String, history: Vec<bob::Msg>) -> u64 {
     bob::ask(app, state.engine.clone(), state.settings.clone(), question, history)
+}
+
+/// Bob sans Ollama : les questions toutes prêtes.
+#[tauri::command]
+fn bob_questions() -> Vec<(&'static str, &'static str)> {
+    hs_core::ai::quick::QUESTIONS.to_vec()
+}
+
+/// Bob sans Ollama : la réponse de l'app à une question toute prête.
+#[tauri::command]
+fn bob_quick(state: State<AppState>, id: String) -> String {
+    let payload = state.engine.lock().unwrap_or_else(|e| e.into_inner()).payload();
+    hs_core::ai::quick::answer(&id, &payload)
+}
+
+/// Le labo : activé ou non, parties simulées, en train de tourner.
+#[tauri::command]
+fn lab_status(state: State<AppState>) -> serde_json::Value {
+    use std::sync::atomic::Ordering;
+    serde_json::json!({
+        "enabled": state.settings.read().unwrap_or_else(|e| e.into_inner()).lab_enabled,
+        "games": labo::GAMES.load(Ordering::Relaxed),
+        "running": labo::RUNNING.load(Ordering::Relaxed),
+    })
+}
+
+#[tauri::command]
+fn lab_settings(state: State<AppState>, enabled: bool) -> Result<(), String> {
+    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
+    s.lab_enabled = enabled;
+    s.save(&state.settings_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -137,7 +169,8 @@ pub fn run() {
                 });
             }
 
-            watch::spawn(app.handle().clone(), engine, settings.clone(), brain.clone(), ia_dir);
+            watch::spawn(app.handle().clone(), engine, settings.clone(), brain.clone(), ia_dir.clone());
+            labo::spawn(cards.clone(), brain.clone(), settings.clone(), ia_dir);
             learn::spawn(cards.clone(), brain, settings);
             log::info!("Analyseur HS {} démarré", app.package_info().version);
             Ok(())
@@ -151,6 +184,10 @@ pub fn run() {
             install_update,
             bob_status,
             bob_ask,
+            bob_questions,
+            bob_quick,
+            lab_status,
+            lab_settings,
             bob_pull,
             bob_settings
         ])

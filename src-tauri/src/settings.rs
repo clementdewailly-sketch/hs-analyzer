@@ -13,11 +13,13 @@ pub struct Settings {
     pub bob_model: Option<String>,
     /// Bob commente le plan à chaque tour
     pub bob_comments: bool,
+    /// Le labo simule des parties en arrière-plan (place prévue en partie)
+    pub lab_enabled: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { hearthstone_dir: None, bob_model: None, bob_comments: true }
+        Settings { hearthstone_dir: None, bob_model: None, bob_comments: true, lab_enabled: true }
     }
 }
 

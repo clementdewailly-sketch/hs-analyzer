@@ -23,7 +23,14 @@ fn main() {
         let ready = p.state.as_ref().is_some_and(|s| s.phase == "shop" && s.turn == turn && s.tavern.as_ref().is_some_and(|t| t.offers.len() >= 3));
         if ready {
             for _ in 0..300 { eng.poll(); if eng.payload().advice.iter().any(|a| a.key == "plan") { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
-            println!("{}", hs_core::ai::context::game_context(&eng.payload()));
+            let p = eng.payload();
+            if std::env::var("QUICK").is_ok() {
+                for (id, q) in hs_core::ai::quick::QUESTIONS {
+                    println!("« {q} »\n  {}\n", hs_core::ai::quick::answer(id, &p));
+                }
+            } else {
+                println!("{}", hs_core::ai::context::game_context(&p));
+            }
             return;
         }
     }

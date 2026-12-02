@@ -20,6 +20,9 @@ fn setup(cards: &str) -> (Effects, Pool) {
     let cdb = CardDb::from_json(&std::fs::read(cards).unwrap()).unwrap();
     let mut fx = Effects::new();
     fx.load_cards(&cdb.golden_to_base, cdb.sim_cards());
+    if std::env::var("LAB_TEXT").is_ok() {
+        fx.load_texts(cdb.cards.values().map(|c| (c.id.as_str(), c.text.as_str())));
+    }
     let pool = Pool::from_effects(&fx);
     let _ = CARDS.set(cdb);
     (fx, pool)

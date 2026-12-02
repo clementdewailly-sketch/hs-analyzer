@@ -205,7 +205,7 @@ pub fn game_context(p: &Payload) -> String {
     out.join("\n")
 }
 
-fn race_fr(r: &str) -> &str {
+pub(crate) fn race_fr(r: &str) -> &str {
     match r {
         "BEAST" => "Bêtes",
         "DEMON" => "Démons",

@@ -422,3 +422,7 @@ body.bob-on .bob-fab { display: none; }
 .scen small { display: block; color: var(--ash); font-size: 11px; line-height: 1.25; }
 .scen b { display: block; font: 650 20px var(--display); color: var(--parchment); }
 .scen span { display: block; color: var(--ash); font-size: 11px; }
+
+/* Place prévue par le labo */
+.fact.forecast { gap: 6px; }
+.fact.forecast small { color: var(--ash); font-size: 12px; }

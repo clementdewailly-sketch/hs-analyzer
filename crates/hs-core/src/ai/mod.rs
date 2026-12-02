@@ -7,5 +7,6 @@
 pub mod brain;
 pub mod context;
 pub mod nn;
+pub mod quick;
 
 pub use brain::{Brain, Issue, SharedBrain};

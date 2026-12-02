@@ -12,6 +12,11 @@ fn main() {
     let db = CardDb::from_json(&std::fs::read(&a[0]).unwrap()).unwrap();
     let mut fx = Effects::new();
     fx.load_cards(&db.golden_to_base, db.sim_cards());
+    let unknown_before = fx.pool_minions().filter(|(id, _)| !fx.is_modeled(id)).count();
+    fx.load_texts(db.cards.values().map(|c| (c.id.as_str(), c.text.as_str())));
+    let unknown_after: Vec<String> = fx.pool_minions().filter(|(id, _)| !fx.is_modeled(id)).map(|(id, _)| db.name(id)).collect();
+    println!("Serviteurs du pool sans effet de combat connu : {unknown_before} avant lecture des textes, {} après", unknown_after.len());
+    println!("  restent : {}", unknown_after.join(", "));
     let pool = Pool::from_effects(&fx);
     let brain: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&a[1]).unwrap()).unwrap();
     let table: Table = serde_json::from_value(brain["tavern"].clone()).unwrap_or_default();
