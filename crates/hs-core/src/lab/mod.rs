@@ -30,8 +30,10 @@ use crate::bg::tavernfx::{ShopBoost, Stat, Table};
 use crate::sim::{simulate, Effects, Minion, Side};
 
 /// Coût pour passer au niveau t (avant réduction de 1 par tour)
-pub const UP_COST: [i32; 7] = [0, 0, 5, 7, 8, 11, 10];
+pub const UP_COST: [i32; 7] = [0, 0, 5, 7, 8, 11, 11];
 pub const MAX_ROUNDS: usize = 30;
+/// Taille de la main (MAXHANDSIZE lu dans le Power.log)
+pub const MAX_HAND: usize = 10;
 const ALL: u16 = 1 << 11;
 
 /// Plafond de dégâts d'un combat en solo (observé dans les journaux : 5 aux trois premiers
@@ -104,6 +106,8 @@ pub struct Bot {
     pub tier: i32,
     pub up_cost: i32,
     pub board: Vec<Minion>,
+    /// Main : achats gardés pour un triple quand le board est plein, cartes données en main
+    pub hand: Vec<Minion>,
     pub focus: u16,
     pub alive: bool,
     pub streak: i32,
@@ -127,6 +131,8 @@ pub struct Record {
     pub tier: i32,
     pub hp: i32,
     pub size: usize,
+    /// Cartes en main
+    pub hand: usize,
     pub stats: i32,
     pub avg: f64,
     pub golden: usize,
@@ -291,6 +297,35 @@ impl<'a> Arena<'a> {
         self.from_measured.set(self.from_measured.get() + stats);
     }
 
+    /// Stats mesurées d'un effet : la part qui allait en main va à une carte de la main (perdue
+    /// si la main est vide), le reste au board.
+    fn give_split(&self, b: &mut Bot, s: &Stat, k: f64, rng: &mut SmallRng) {
+        let n = s.n.max(1) as f64;
+        let hand = s.hand as f64 / n * k;
+        self.give(b, s.per_trigger() * k - hand, s.targets as f64 / n, rng);
+        if hand > 0.0 {
+            if let Some(m) = b.hand.choose_mut(rng) {
+                m.atk += (hand * 0.45).round() as i32;
+                m.hp += (hand * 0.55).round() as i32;
+                self.from_measured.set(self.from_measured.get() + hand);
+            }
+        }
+    }
+
+    /// Cartes données en main par un effet : une carte du niveau du joueur.
+    fn to_hand(&self, b: &mut Bot, count: f64, rng: &mut SmallRng) {
+        let k = count.floor() as usize + usize::from(rng.gen::<f64>() < count.fract());
+        for _ in 0..k {
+            if b.hand.len() >= MAX_HAND {
+                break;
+            }
+            let odds = Odds::new(self.pool, 0, &HashMap::new());
+            if let Some(c) = odds.sample_shop(b.tier, rng).into_iter().next() {
+                b.hand.push(self.fx.make(&c.id));
+            }
+        }
+    }
+
     /// Effet d'une carte jouée (cri de guerre, sort) : stats, invocations, or.
     fn on_play(&self, b: &mut Bot, card_id: &str, round: usize, gold: &mut i32, rng: &mut SmallRng) {
         let Some(s) = self.effect(card_id, "POWER").cloned() else {
@@ -300,8 +335,9 @@ impl<'a> Arena<'a> {
         // Peu d'observations : on modère l'effet mesuré
         let trust = n / (n + 1.0);
         let scale = turn_scale(round, &s);
-        self.give(b, s.per_trigger() * trust * scale, s.targets as f64 / n, rng);
+        self.give_split(b, &s, trust * scale, rng);
         self.summon(b, s.summons as f64 / n * trust, s.summon_stats as f64 / n * scale, rng);
+        self.to_hand(b, s.to_hand as f64 / n * trust, rng);
         *gold += (s.gold as f64 / n * trust).round() as i32;
         b.max_gold += (s.max_gold as f64 / n * trust).round() as i32;
     }
@@ -335,8 +371,9 @@ impl<'a> Arena<'a> {
             let n = s.n.max(1) as f64;
             let trust = n / (n + 1.0);
             let scale = turn_scale(round, &s);
-            self.give(b, s.per_trigger() * trust * scale, s.targets as f64 / n, rng);
+            self.give_split(b, &s, trust * scale, rng);
             self.summon(b, s.summons as f64 / n * trust, s.summon_stats as f64 / n * scale, rng);
+            self.to_hand(b, s.to_hand as f64 / n * trust, rng);
         }
     }
 
@@ -385,6 +422,7 @@ impl<'a> Arena<'a> {
                     tier: 1,
                     up_cost: UP_COST[2] + 1,
                     board: Vec::new(),
+                    hand: Vec::new(),
                     focus: 0,
                     alive: true,
                     streak: 0,
@@ -415,7 +453,7 @@ impl<'a> Arena<'a> {
             round += 1;
             self.round.set(round);
             if self.guided.is_some() {
-                *self.boards.borrow_mut() = bots.iter().filter(|b| b.alive && !b.board.is_empty()).map(|b| (b.pid, Side { board: b.board.clone(), tier: b.tier, hero_hp: b.hp.max(1), turn: round as i32, ..Default::default() })).collect();
+                *self.boards.borrow_mut() = bots.iter().filter(|b| b.alive && !b.board.is_empty()).map(|b| (b.pid, Side { board: b.board.clone(), hand: b.hand.clone(), tier: b.tier, hero_hp: b.hp.max(1), turn: round as i32, ..Default::default() })).collect();
             }
             for b in bots.iter_mut().filter(|b| b.alive) {
                 self.recruit(b, round, lobby, &mut taken, &mut rng);
@@ -435,7 +473,7 @@ impl<'a> Arena<'a> {
             let n_alive = alive_teams(&bots);
             let cap = if self.duo { if round < 10 { 15 } else { 0 } } else { damage_cap(round) };
             for (a, b) in pairs {
-                let one = |x: &Bot| Side { board: x.board.clone(), tier: x.tier, hero_hp: x.hp.max(1), turn: round as i32, ..Default::default() };
+                let one = |x: &Bot| Side { board: x.board.clone(), hand: x.hand.clone(), tier: x.tier, hero_hp: x.hp.max(1), turn: round as i32, ..Default::default() };
                 // En Duo, un coéquipier (au hasard) ouvre le combat, l'autre prend le relais
                 let side = |t: &[usize], rng: &mut SmallRng| {
                     let mut m = t.to_vec();
@@ -474,6 +512,7 @@ impl<'a> Arena<'a> {
                         tier: me.tier,
                         hp: me.hp,
                         size: me.board.len(),
+                        hand: me.hand.len(),
                         stats,
                         avg: if me.board.is_empty() { 0.0 } else { stats as f64 / me.board.len() as f64 },
                         golden: me.board.iter().filter(|m| m.golden).count(),
@@ -519,7 +558,8 @@ impl<'a> Arena<'a> {
                 for &p in &teams[t] {
                     bots[p].alive = false;
                     bots[p].placement = place;
-                    for m in std::mem::take(&mut bots[p].board) {
+                    let gone: Vec<Minion> = std::mem::take(&mut bots[p].board).into_iter().chain(std::mem::take(&mut bots[p].hand)).collect();
+                    for m in gone {
                         give_back(&mut taken, self.pool, &m);
                     }
                 }
@@ -555,6 +595,7 @@ impl<'a> Arena<'a> {
         let gold0 = gold;
         let mut spent = 0;
         b.up_cost = (b.up_cost - 1).max(0);
+        self.play_hand(b, round, &mut gold, rng);
         if self.guided == Some(b.pid) {
             self.shop_advised(b, round, lobby, taken, rng, &mut gold, &mut spent);
         } else {
@@ -581,8 +622,10 @@ impl<'a> Arena<'a> {
             let full = b.board.len() >= 7;
             if let Some((i, v)) = best {
                 let better = !full || worst.is_some_and(|(_, w)| v > w + 3.0);
-                if *gold >= 3 && better {
-                    if full {
+                // Board plein : une copie de plus d'un serviteur qu'on a déjà se garde en main
+                let keep = full && !better && b.hand.len() < MAX_HAND && self.copies(b, &shop[i].card_id) > 0;
+                if *gold >= 3 && (better || keep) {
+                    if full && !keep {
                         if let Some((wi, _)) = worst {
                             let m = b.board.remove(wi);
                             give_back(taken, self.pool, &m);
@@ -594,9 +637,13 @@ impl<'a> Arena<'a> {
                     let m = shop.remove(i);
                     *taken.entry(m.card_id.to_string()).or_insert(0) += 1;
                     let id = m.card_id.to_string();
-                    b.board.push(m);
-                    self.on_play(b, &id, round, gold, rng);
-                    self.check_triple(b, lobby, taken, rng);
+                    if keep {
+                        b.hand.push(m);
+                    } else {
+                        b.board.push(m);
+                        self.on_play(b, &id, round, gold, rng);
+                    }
+                    self.check_triple(b, &id, round, lobby, taken, rng, gold);
                     continue;
                 }
             }
@@ -612,6 +659,7 @@ impl<'a> Arena<'a> {
             }
             break;
         }
+        self.play_hand(b, round, gold, rng);
         // L'or restant sert à monter de niveau
         if b.tier < 6 && *gold >= b.up_cost && round + 1 >= b.curve[(b.tier + 1) as usize] {
             b.tier += 1;
@@ -633,7 +681,7 @@ impl<'a> Arena<'a> {
                 reroll_cost: 1,
                 hp: b.hp as i64,
                 board: b.board.iter().map(MinionView::from_sim).collect(),
-                hand: Vec::new(),
+                hand: b.hand.iter().map(MinionView::from_sim).collect(),
                 offers: shop.iter().map(MinionView::from_sim).collect(),
                 gem_bonus: (0, 0),
                 hero_power: String::new(),
@@ -670,7 +718,15 @@ impl<'a> Arena<'a> {
                             let id = m.card_id.to_string();
                             b.board.push(m);
                             self.on_play(b, &id, round, gold, rng);
-                            self.check_triple(b, lobby, taken, rng);
+                            self.check_triple(b, &id, round, lobby, taken, rng, gold);
+                        }
+                    }
+                    "play" if b.board.len() < 7 => {
+                        if let Some(i) = b.hand.iter().position(|m| *m.card_id == *st.card_id) {
+                            let m = b.hand.remove(i);
+                            let id = m.card_id.to_string();
+                            b.board.push(m);
+                            self.on_play(b, &id, round, gold, rng);
                         }
                     }
                     _ => {}
@@ -746,19 +802,45 @@ impl<'a> Arena<'a> {
         out
     }
 
-    fn check_triple(&self, b: &mut Bot, lobby: u16, taken: &mut HashMap<String, u32>, rng: &mut SmallRng) {
-        let Some(last) = b.board.last() else { return };
-        let base = self.pool.base_id(&last.card_id).to_string();
-        let idx: Vec<usize> = b.board.iter().enumerate().filter(|(_, m)| !m.golden && self.pool.base_id(&m.card_id) == base).map(|(i, _)| i).collect();
-        if idx.len() < 3 {
+    /// Copies non dorées d'une carte, sur le board et en main.
+    fn copies(&self, b: &Bot, card_id: &str) -> usize {
+        let base = self.pool.base_id(card_id);
+        b.board.iter().chain(&b.hand).filter(|m| !m.golden && self.pool.base_id(&m.card_id) == base).count()
+    }
+
+    /// Joue ce qu'il y a en main tant qu'il y a de la place (les meilleures cartes d'abord).
+    fn play_hand(&self, b: &mut Bot, round: usize, gold: &mut i32, rng: &mut SmallRng) {
+        while b.board.len() < 7 && !b.hand.is_empty() {
+            let i = (0..b.hand.len()).max_by(|x, y| value(&b.hand[*x], b.focus).total_cmp(&value(&b.hand[*y], b.focus))).unwrap_or(0);
+            let m = b.hand.remove(i);
+            let id = m.card_id.to_string();
+            b.board.push(m);
+            self.on_play(b, &id, round, gold, rng);
+        }
+    }
+
+    /// Triple : trois copies (board et main confondus) donnent la version dorée et une découverte
+    /// du niveau au-dessus. Ce qui ne tient pas sur le board reste en main.
+    #[allow(clippy::too_many_arguments)]
+    fn check_triple(&self, b: &mut Bot, card_id: &str, round: usize, lobby: u16, taken: &mut HashMap<String, u32>, rng: &mut SmallRng, gold: &mut i32) {
+        let base = self.pool.base_id(card_id).to_string();
+        if self.copies(b, &base) < 3 {
             return;
         }
         let proto = self.fx.make(&base);
         let (mut da, mut dh) = (0, 0);
-        for i in idx.iter().rev() {
-            let m = b.board.remove(*i);
-            da += m.atk - proto.atk;
-            dh += m.hp - proto.hp;
+        let mut removed = 0;
+        for zone in [&mut b.hand, &mut b.board] {
+            let mut i = zone.len();
+            while i > 0 && removed < 3 {
+                i -= 1;
+                if !zone[i].golden && self.pool.base_id(&zone[i].card_id) == base {
+                    let m = zone.remove(i);
+                    da += m.atk - proto.atk;
+                    dh += m.hp - proto.hp;
+                    removed += 1;
+                }
+            }
         }
         let gid = self.pool.golden_of(&base).map_or(base.clone(), str::to_string);
         let mut g = self.fx.make(&gid);
@@ -770,17 +852,18 @@ impl<'a> Arena<'a> {
         g.tier = g.tier.max(proto.tier).max(1);
         g.atk += da.max(0);
         g.hp += dh.max(0);
-        b.board.push(g);
+        b.hand.push(g);
         b.triples += 1;
         // Récompense : découverte au niveau au-dessus
-        if b.board.len() < 7 {
+        if b.hand.len() < MAX_HAND {
             let t = (b.tier + 1).min(6);
             let offers = self.shop(t, lobby, taken, rng);
             if let Some(m) = offers.into_iter().filter(|m| m.tier == t).max_by(|x, y| value(x, b.focus).total_cmp(&value(y, b.focus))) {
                 *taken.entry(m.card_id.to_string()).or_insert(0) += 1;
-                b.board.push(m);
+                b.hand.push(m);
             }
         }
+        self.play_hand(b, round, gold, rng);
     }
 
     /// Ce qui fait grandir un board hors combat, réparti sur les serviteurs : une moitié sur un

@@ -881,7 +881,6 @@ pub fn start_of_combat(c: &mut Combat, first: usize) {
             }
         }
     }
-    minions_when_space(c);
 }
 
 /// Donne des stats à la Divinité : à son sceau tant qu'elle dort, à elle-même une fois réveillée.
@@ -1675,7 +1674,6 @@ pub fn hero_start_of_combat(c: &mut Combat, first: usize) {
             _ => {}
         }
     }
-    hero_when_space(c);
 }
 
 /// Effets « quand vous avez de la place en combat » (une fois par combat).

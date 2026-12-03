@@ -383,8 +383,28 @@ fn frostwolf_copies_highest_attack_when_space() {
     let opp = side(vec![m(0, 30)], 1);
     let mut c = Combat::new(&me, &opp, &fx, &mut rng, 0);
     hs_core::sim::effects::hero_start_of_combat(&mut c, 0);
+    // Règle de référence : rien tant que tous les Débuts de combat ne sont pas passés
+    assert_eq!(c.boards[0].len(), 2);
+    hs_core::sim::effects::hero_when_space(&mut c);
     assert_eq!(c.boards[0].len(), 3);
     assert_eq!(c.boards[0][2].atk, 9);
+}
+
+#[test]
+fn venom_with_cleave_only_kills_the_target() {
+    let fx = Effects::new();
+    let mut rng = SmallRng::seed_from_u64(3);
+    let mut a = m(1, 10);
+    a.venomous = true;
+    a.cleave = true;
+    let me = side(vec![a], 1);
+    let opp = side(vec![m(0, 5), m(0, 5), m(0, 5)], 1);
+    let mut c = Combat::new(&me, &opp, &fx, &mut rng, 0);
+    let (ua, ut) = (c.boards[0][0].uid, c.boards[1][1].uid);
+    c.attack(0, ua, Some(ut));
+    // Cible détruite, voisins seulement blessés
+    assert_eq!(c.boards[1].len(), 2);
+    assert!(c.boards[1].iter().all(|x| x.hp == 4));
 }
 
 #[test]
