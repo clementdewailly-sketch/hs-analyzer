@@ -35,6 +35,19 @@ pub struct Advice {
     pub ts: u64,
 }
 
+static LIVE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Note qu'une partie se joue en direct (ou qu'elle vient de finir).
+pub fn mark_live(playing: bool) {
+    LIVE_MS.store(if playing { now_ms() } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Une partie est-elle en cours ? (dernier événement en direct il y a moins de 3 minutes)
+pub fn in_game() -> bool {
+    let t = LIVE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    t > 0 && now_ms().saturating_sub(t) < 180_000
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }

@@ -137,6 +137,9 @@ pub struct Brain {
     /// Bonus de la taverne par type (offres comparées à leurs stats imprimées)
     #[serde(default)]
     pub shop_boost: crate::bg::tavernfx::ShopBoost,
+    /// Les spécialistes (un par problème majeur)
+    #[serde(default)]
+    pub experts: super::experts::Experts,
     #[serde(skip)]
     dir: Option<PathBuf>,
 }
@@ -201,8 +204,9 @@ impl Brain {
     }
 
     /// Un adversaire revu : l'écart à ce qu'on attendait de lui recale les projections suivantes.
-    pub fn observe_resid(&mut self, kb: &crate::bg::KnownBoard, now: &crate::bg::projection::Now, real: &[MinionView]) {
+    pub fn observe_resid(&mut self, kb: &crate::bg::KnownBoard, now: &crate::bg::projection::Now, opp: &crate::bg::HeroView, real: &[MinionView]) {
         self.growth.observe_resid(kb, now, real);
+        self.experts.adversaires.observe(kb, now, opp, real);
         crate::bg::projection::set_growth(self.growth.clone());
     }
 
@@ -245,7 +249,8 @@ impl Brain {
             let tmp = dir.join("cerveau.json.tmp");
             std::fs::write(&tmp, serde_json::to_vec(self).unwrap_or_default())?;
             std::fs::rename(&tmp, dir.join("cerveau.json"))?;
-            std::fs::write(dir.join("rapport.md"), self.report())
+            std::fs::write(dir.join("rapport.md"), self.report())?;
+            self.write_expert_recaps(dir)
         }) {
             log::warn!("Sauvegarde de l'IA impossible : {e}");
         }
@@ -377,6 +382,10 @@ impl Brain {
             c.surprises += surprise as u32;
         }
 
+        // Les spécialistes des combats et des synergies
+        self.experts.combats.observe(probs, y, snap, names);
+        self.experts.synergies.observe_combat(&snap.my_board, pred.win + pred.tie / 2.0, [1.0, 0.5, 0.0][y]);
+
         // Apprentissage
         let x = Self::features(pred, snap, unmodeled);
         let mut t = [0.0; 3];
@@ -453,6 +462,11 @@ impl Brain {
         self.games.push(g);
     }
 
+    /// Un tour enregistré : les achats nourrissent le spécialiste de la taverne.
+    pub fn observe_turn(&mut self, r: &crate::bg::TurnRecord) {
+        self.experts.taverne.observe_turn(r);
+    }
+
     pub fn observe_plan(&mut self, followed: bool, result: Option<&Outcome>) {
         self.plans.turns += 1;
         self.plans.followed += followed as u32;
@@ -510,6 +524,7 @@ impl Brain {
             "issue_count": self.issues.len(),
             "unmodeled": unmodeled.iter().take(10).map(|(_, (n, c))| json!({ "name": n, "count": c })).collect::<Vec<_>>(),
             "report": self.dir.as_ref().map(|d| d.join("rapport.md").display().to_string()),
+            "experts": self.expert_recaps().iter().map(|r| r.to_json()).collect::<Vec<_>>(),
         })
     }
 
@@ -532,6 +547,7 @@ impl Brain {
             "issue_count": self.issues.len(),
             "unmodeled": unmodeled.iter().take(5).map(|(_, (n, c))| json!({ "name": n, "count": c })).collect::<Vec<_>>(),
             "report": self.dir.as_ref().map(|d| d.join("rapport.md").display().to_string()),
+            "experts": self.expert_recaps().iter().map(|r| r.to_json()).collect::<Vec<_>>(),
         })
     }
 

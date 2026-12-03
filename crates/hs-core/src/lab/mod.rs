@@ -206,6 +206,8 @@ pub struct Arena<'a> {
     pub spells: Vec<(String, i32)>,
     /// Joueur qui suit le conseiller de l'app (pour mesurer ce que valent ses conseils)
     pub guided: Option<usize>,
+    /// Prime de synergie du joueur guidé (essais du spécialiste des synergies)
+    pub synergy: f64,
     /// Boards des autres joueurs au début du tour (ce que le conseiller voit)
     boards: RefCell<Vec<(usize, Side)>>,
     /// Parties en Duo : 4 équipes de deux, PV partagés, combats en relais
@@ -214,7 +216,7 @@ pub struct Arena<'a> {
 
 impl<'a> Arena<'a> {
     pub fn new(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Self {
-        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new(), spells: Vec::new(), guided: None, boards: RefCell::new(Vec::new()), duo: false }
+        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new(), spells: Vec::new(), guided: None, synergy: 0.0, boards: RefCell::new(Vec::new()), duo: false }
     }
 
     /// Les bots appliquent ce que chaque carte fait vraiment (mesuré dans le Power.log).
@@ -641,6 +643,7 @@ impl<'a> Arena<'a> {
                 taken: taken.clone(),
                 spells: Vec::new(),
                 deity: None,
+                synergy: self.synergy,
             };
             let rec = advisor::advise(&inp, self.pool, self.fx);
             for st in &rec.best.steps {
@@ -829,8 +832,38 @@ impl Arena<'_> {
     /// seulement pour les tours avec assez de vrais boards. Renvoie l'écart moyen corrigé.
     pub fn recalibrate(cfg: &mut Config, lab: &[(usize, f64)], real: &crate::bg::projection::Growth, min_real: usize) -> Option<f64> {
         let mut gaps = Vec::new();
+        for (round, ratio) in Self::gaps(lab, real, min_real, cfg.scaling.len()) {
+            gaps.push(ratio.ln().abs());
+            // Le budget de ce tour bouge d'un petit pas vers ce qui manque (ou ce qui déborde)
+            // (un budget tombé à zéro repart d'un petit montant s'il manque des stats)
+            let cur = if ratio > 1.0 { cfg.scaling[round].max(0.5) } else { cfg.scaling[round] };
+            cfg.scaling[round] = (cur * ratio.powf(0.3).clamp(0.85, 1.2)).max(0.0);
+        }
+        (!gaps.is_empty()).then(|| (gaps.iter().sum::<f64>() / gaps.len() as f64).exp())
+    }
+
+    /// Un essai des spécialistes sur une même partie : place du joueur 0 en bot ordinaire, guidé
+    /// par le conseiller, puis guidé avec une prime de synergie.
+    pub fn trial(&mut self, seed: u64, synergy: f64) -> [usize; 3] {
+        let saved = (self.duo, self.guided, self.synergy);
+        self.duo = false;
+        let place = |a: &Self| a.play(seed).records.iter().find(|r| r.pid == 0).map_or(8, |r| r.placement);
+        self.guided = None;
+        let bot = place(self);
+        self.guided = Some(0);
+        self.synergy = 0.0;
+        let advisor = place(self);
+        self.synergy = synergy;
+        let with = place(self);
+        (self.duo, self.guided, self.synergy) = saved;
+        [bot, advisor, with]
+    }
+
+    /// Stats médianes par serviteur : vrais boards / labo, pour chaque tour assez fourni des deux côtés.
+    pub fn gaps(lab: &[(usize, f64)], real: &crate::bg::projection::Growth, min_real: usize, rounds: usize) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
         for (round, real_avg) in real.avg.iter().enumerate().skip(1) {
-            if real_avg.len() < min_real || round >= cfg.scaling.len() {
+            if real_avg.len() < min_real || round >= rounds {
                 continue;
             }
             let mut l: Vec<f64> = lab.iter().filter(|(r, _)| *r == round).map(|(_, a)| *a).collect();
@@ -840,14 +873,9 @@ impl Arena<'_> {
             let mut r: Vec<f64> = real_avg.iter().map(|x| *x as f64).collect();
             l.sort_by(f64::total_cmp);
             r.sort_by(f64::total_cmp);
-            let ratio = (r[r.len() / 2] / l[l.len() / 2].max(0.5)).clamp(0.5, 2.0);
-            gaps.push(ratio.ln().abs());
-            // Le budget de ce tour bouge d'un petit pas vers ce qui manque (ou ce qui déborde)
-            // (un budget tombé à zéro repart d'un petit montant s'il manque des stats)
-            let cur = if ratio > 1.0 { cfg.scaling[round].max(0.5) } else { cfg.scaling[round] };
-            cfg.scaling[round] = (cur * ratio.powf(0.3).clamp(0.85, 1.2)).max(0.0);
+            out.push((round, (r[r.len() / 2] / l[l.len() / 2].max(0.5)).clamp(0.5, 2.0)));
         }
-        (!gaps.is_empty()).then(|| (gaps.iter().sum::<f64>() / gaps.len() as f64).exp())
+        out
     }
 
     /// Le labo tel qu'il est calé dans le dépôt (tools/lab/config.json).

@@ -19,6 +19,19 @@ pub const TEXT_FACTOR: f64 = 3.5;
 
 static TEXTS: RwLock<Option<HashMap<String, TextFx>>> = RwLock::new(None);
 static LINKS: RwLock<Option<HashMap<String, (u16, u16)>>> = RwLock::new(None);
+static UNREAD: RwLock<Option<std::collections::HashSet<String>>> = RwLock::new(None);
+
+/// Le texte d'un serviteur annonce un effet de recrutement que le lecteur n'a pas compris.
+pub fn unread(card_id: &str) -> bool {
+    UNREAD.read().ok().is_some_and(|u| u.as_ref().is_some_and(|u| u.contains(card_id)))
+}
+
+fn hints_recruit(text: &str) -> bool {
+    let t = clean(text, [0; 4]);
+    ["chaque fois que vous", "après que vous", "quand vous", "lorsque vous", "fin de votre tour", "début de votre tour", "cri de guerre", "magnétique", "gemme de sang", "dans votre main"]
+        .iter()
+        .any(|w| t.contains(w))
+}
 
 /// Familles de synergie hors types (bits 12 à 15, au-dessus de ceux des types).
 pub const KW_DEATHRATTLE: u16 = 1 << 12;
@@ -88,6 +101,16 @@ pub fn load(db: &crate::carddb::CardDb, fx: &crate::sim::Effects) {
         .collect();
     if let Ok(mut w) = TEXTS.write() {
         *w = Some(map);
+    }
+    let unread = db
+        .cards
+        .values()
+        .filter(|c| c.kind == "MINION" && c.tech_level > 0 && c.id.starts_with("BG") && !c.id.ends_with("_G"))
+        .filter(|c| !TEXTS.read().ok().is_some_and(|t| t.as_ref().is_some_and(|t| t.contains_key(&c.id))) && hints_recruit(&c.text))
+        .map(|c| c.id.clone())
+        .collect();
+    if let Ok(mut w) = UNREAD.write() {
+        *w = Some(unread);
     }
     let links: HashMap<String, (u16, u16)> = db
         .cards

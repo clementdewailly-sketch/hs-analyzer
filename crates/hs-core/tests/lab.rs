@@ -80,3 +80,14 @@ fn a_round_budget_at_zero_grows_back_when_the_lab_is_short() {
     Arena::recalibrate(&mut cfg, &lab, &real, 8);
     assert!(cfg.scaling[5] > 0.0);
 }
+
+#[test]
+fn a_specialist_trial_replays_the_same_game_three_ways() {
+    let fx = Effects::new();
+    let pool = Pool::from_effects(&fx);
+    let mut arena = Arena::new(Arena::default_config(), &pool, &fx);
+    let places = arena.trial(5, 0.4);
+    assert!(places.iter().all(|p| (1..=8).contains(p)));
+    assert_eq!(arena.guided, None, "l'arène retrouve ses réglages");
+    assert_eq!(arena.synergy, 0.0);
+}

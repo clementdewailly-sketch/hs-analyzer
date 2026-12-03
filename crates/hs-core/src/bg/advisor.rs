@@ -62,6 +62,9 @@ pub struct RecruitInput {
     pub spells: Vec<crate::bg::view::SpellOffer>,
     /// Ma Divinité (elle se réveille en combat après 4 Aberrations alliées mortes)
     pub deity: Option<crate::sim::Deity>,
+    /// Prime par lien de synergie (équivalent PV). 0 en partie : seul le spécialiste des
+    /// synergies en essaie d'autres au labo.
+    pub synergy: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -185,10 +188,8 @@ fn worth(v: &MinionView, golden: bool) -> f64 {
 }
 
 fn unit(v: &MinionView, from: Origin, pool: &Pool, fx: &Effects) -> Unit {
-    use crate::bg::cardtext::{links, KW_DEATHRATTLE, KW_SHIELD};
     let golden = v.golden || pool.is_golden(&v.card_id);
-    let (refs, kw) = links(&v.card_id);
-    let kw = kw | if v.divine_shield { KW_SHIELD } else { 0 } | if v.special.contains(&"DEATHRATTLE") { KW_DEATHRATTLE } else { 0 };
+    let (_, refs, kw) = link_bits(v);
     Unit {
         m: v.to_sim(fx),
         name: v.name.clone(),
@@ -197,7 +198,7 @@ fn unit(v: &MinionView, from: Origin, pool: &Pool, fx: &Effects) -> Unit {
         golden,
         worth: worth(v, golden),
         from,
-        refs: v.refs | refs,
+        refs,
         kw,
     }
 }
@@ -418,6 +419,9 @@ pub fn evaluate_board(inp: &RecruitInput, board: &[MinionView], tier: i32, pool:
 /// Ce que le plan rapporte pour les tours suivants (en équivalent PV).
 fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     let mut v = 0.0;
+    if inp.synergy > 0.0 {
+        v += inp.synergy * synergy_links(&p.board).iter().map(|(_, n)| (*n).min(4) as f64).sum::<f64>();
+    }
     if p.upgrade {
         let curve = curve_tier(inp.turn);
         // Rattraper la courbe vaut cher ; la devancer beaucoup moins (mesuré au labo avec un
@@ -479,20 +483,33 @@ fn tavern_effects(board: &[Unit]) -> f64 {
 /// effets de taverne les comptent déjà (au labo, une prime de 0,6 PV par lien faisait finir le
 /// joueur guidé 3,81e au lieu de 3,65e, et 4,10e à 1,5 PV).
 fn synergy_links(board: &[Unit]) -> Vec<(usize, usize)> {
+    links(&board.iter().map(|u| (u.m.races, u.refs, u.kw)).collect::<Vec<_>>())
+}
+
+/// Ce qu'un serviteur lu apporte aux synergies : (ses types, ce qu'il récompense, ses mécaniques).
+pub fn link_bits(v: &MinionView) -> (u16, u16, u16) {
+    use crate::bg::cardtext::{links, KW_DEATHRATTLE, KW_SHIELD};
+    let (refs, kw) = links(&v.card_id);
+    let kw = kw | if v.divine_shield { KW_SHIELD } else { 0 } | if v.special.contains(&"DEATHRATTLE") { KW_DEATHRATTLE } else { 0 };
+    (crate::sim::engine::race_bits(&v.races), v.refs | refs, kw)
+}
+
+/// Les liens de synergie d'un board : (indice de la carte qui récompense, serviteurs qui en profitent).
+pub fn links(items: &[(u16, u16, u16)]) -> Vec<(usize, usize)> {
     use crate::bg::cardtext::KW_ALL;
     const ALL: u16 = 1 << 11;
-    board
+    items
         .iter()
         .enumerate()
-        .filter(|(_, u)| u.refs != 0)
-        .map(|(i, u)| {
-            let races = u.refs & !KW_ALL;
-            let links = board
+        .filter(|(_, (_, refs, _))| *refs != 0)
+        .map(|(i, (_, refs, _))| {
+            let races = refs & !KW_ALL;
+            let n = items
                 .iter()
                 .enumerate()
-                .filter(|(j, v)| *j != i && (v.m.races & races != 0 || (races != 0 && v.m.races & ALL != 0) || v.kw & u.refs & KW_ALL != 0))
+                .filter(|(j, (r, _, kw))| *j != i && (r & races != 0 || (races != 0 && r & ALL != 0) || kw & refs & KW_ALL != 0))
                 .count();
-            (i, links)
+            (i, n)
         })
         .filter(|(_, n)| *n > 0)
         .collect()

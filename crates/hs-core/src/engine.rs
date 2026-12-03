@@ -110,7 +110,7 @@ impl Engine {
     /// Moteur d'apprentissage : rejoue d'anciens journaux pour l'IA, sans taverne ni enregistrement.
     pub fn learner(cards: Arc<RwLock<CardDb>>, brain: SharedBrain) -> Self {
         let mut e = Engine::new(cards);
-        e.plugins = vec![Box::new(plugins::combat_sim::CombatSim::new(800)), Box::new(plugins::ai::Ai::new(brain))];
+        e.plugins = vec![Box::new(plugins::combat_sim::CombatSim::new(800)), Box::new(plugins::ai::Ai::learner(brain))];
         e
     }
 

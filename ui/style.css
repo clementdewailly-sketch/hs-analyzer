@@ -498,7 +498,7 @@ html, body { height: 100%; overflow: hidden; }
 .heroes-pick .rec b { font: 750 20px var(--display); color: var(--brass); display: block; }
 .heroes-pick .rec small { color: var(--ash); font-size: 12px; font-weight: 400; }
 
-/* Ce que Bob surveille */
+/* Points surveillés */
 .issues { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
 .issues li { padding-left: 10px; box-shadow: inset 3px 0 0 var(--tie); font-size: 13.5px; line-height: 1.35; }
 .issues li.sev2 { box-shadow: inset 3px 0 0 var(--atk); }
@@ -507,6 +507,16 @@ html, body { height: 100%; overflow: hidden; }
 .issues li small { color: var(--ash); margin-left: 6px; }
 .issues li small.sev { float: right; }
 .issues li span { display: block; color: var(--ash); margin-top: 2px; }
+.experts { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 9px; }
+.experts li { padding-left: 10px; box-shadow: inset 3px 0 0 var(--tie); font-size: 13.5px; line-height: 1.35; }
+.experts li.a_corriger { box-shadow: inset 3px 0 0 var(--loss); }
+.experts li.regle { box-shadow: inset 3px 0 0 var(--win); }
+.experts li b { font-weight: 650; }
+.experts li small { color: var(--ash); margin-left: 6px; }
+.experts li small.state { float: right; }
+.experts li.a_corriger small.state { color: var(--loss); }
+.experts li.regle small.state { color: var(--win); }
+.experts li span { display: block; color: var(--ash); margin-top: 2px; }
 
 /* Barre victoire / égalité / défaite */
 .scale { display: flex; height: 40px; border-radius: 8px; overflow: hidden; background: var(--night); }

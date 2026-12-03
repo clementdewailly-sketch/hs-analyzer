@@ -877,14 +877,15 @@ function renderLab(st) {
       <span>État</span><b>${lab.enabled ? (lab.running ? "en cours" : "démarre bientôt") : "en pause"}</b>
       ${fc ? `<span>Dernière place prévue (tour ${fc.data.turn})</span><b>${dec(fc.data.place)}${fc.data.duo ? "/4" : ""}</b>` : ""}
     </div>
-    <p class="chart-note">Le labo joue des parties entières avec des bots qui suivent les règles du jeu et les effets mesurés dans tes parties. Il se recale tout seul sur les boards que tu croises, et sert à la place prévue affichée pendant la partie.</p>`);
+    <p class="chart-note">Le labo joue des parties entières avec des bots qui suivent les règles du jeu et les effets mesurés dans tes parties. Il se recale tout seul sur les boards que tu croises, et sert à la place prévue affichée pendant la partie. Hors partie, il fait aussi les essais des spécialistes.</p>`);
   setHTML($("ai-issues"), (st.issues || []).map((i) =>
     `<li class="sev${i.severity}"><b>${esc(i.title)}</b>${i.count > 1 ? ` <small>×${i.count}</small>` : ""}<small class="sev">${SEVERITY[i.severity] || ""}</small><span>${esc(i.detail)}</span></li>`).join("")
     || `<li><span>Rien à signaler.</span></li>`);
   const more = st.issue_count > (st.issues || []).length ? `${st.issue_count} points au total. ` : "";
   $("ai-report").textContent = st.report ? `${more}Rapport complet : ${st.report}` : "";
-  setHTML($("ai-unmodeled"), (st.unmodeled || []).map((u) => `<li><span>${esc(u.name)}</span><small>vue ${u.count} fois en combat</small></li>`).join("")
-    || `<li><span>Toutes les cartes croisées sont simulées.</span></li>`);
+  setHTML($("ai-experts"), (st.experts || []).map((x) =>
+    `<li class="${esc(x.status)}"><b>${esc(x.name)}</b><small>${esc(x.category)}</small><small class="state">${esc(x.status_label)}</small><span>${esc(x.headline)}</span></li>`).join(""));
+  $("ai-experts-note").textContent = st.report ? `Récaps détaillés dans le dossier « specialistes » à côté du rapport.` : "";
 }
 
 // --- Mises à jour -------------------------------------------------------------------

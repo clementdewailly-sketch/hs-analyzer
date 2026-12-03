@@ -339,6 +339,7 @@ impl Plugin for Tavern {
                     lobby: ctx.tracker.lobby_races(),
                     spells: tav.spell_offers.clone(),
                     deity: st.deity.clone(),
+                    synergy: 0.0,
                 };
                 ctx.advise(NAME, "lobby", "Le lobby".into(), String::new(), "info", json!({ "kind": "lobby", "turn": st.turn, "players": intel }));
                 let k = key(&input);

@@ -19,11 +19,18 @@ pub struct Ai {
     pending: Option<(Box<CombatSnapshot>, SimSummary, (usize, usize, usize), Vec<(String, String)>)>,
     since_save: u32,
     pool: Option<std::sync::Arc<Pool>>,
+    /// Faux pour le rejeu des anciens journaux : il ne signale pas de partie en cours
+    watches: bool,
 }
 
 impl Ai {
     pub fn new(brain: SharedBrain) -> Self {
-        Ai { brain, pending: None, since_save: 0, pool: None }
+        Ai { brain, pending: None, since_save: 0, pool: None, watches: true }
+    }
+
+    /// Pour rejouer les anciens journaux.
+    pub fn learner(brain: SharedBrain) -> Self {
+        Ai { watches: false, ..Ai::new(brain) }
     }
 
     fn publish(&self, ctx: &mut Ctx) {
@@ -49,7 +56,7 @@ impl Ai {
                     let old: i32 = prev.board.iter().map(|m| m.atk + m.hp + 2 * age).sum();
                     brain.observe_projection(snap.turn, &opp.name, real, [sc[0].stats(), sc[1].stats(), sc[2].stats()], old);
                 }
-                brain.observe_resid(prev, &now, &snap.opp_board);
+                brain.observe_resid(prev, &now, opp, &snap.opp_board);
             }
         }
         brain.observe_board(snap.turn, &snap.opp_board);
@@ -114,6 +121,9 @@ impl Plugin for Ai {
     }
 
     fn on_event(&mut self, ev: &BgEvent, ctx: &mut Ctx) {
+        if ctx.live && self.watches {
+            super::mark_live(!matches!(ev, BgEvent::GameEnd { .. }));
+        }
         match ev {
             BgEvent::GameStart => {
                 self.pending = None;
@@ -166,6 +176,7 @@ impl Plugin for Ai {
                 self.publish(ctx);
             }
             BgEvent::TurnRecorded(r) => {
+                self.brain.lock().unwrap_or_else(|e| e.into_inner()).observe_turn(r);
                 // Le plan conseillé pour ce tour a-t-il été suivi ?
                 let Some(rec) = ctx.get("tavern", "plan").map(|a| a.data["rec"].clone()).filter(|rec| rec["turn"] == r.turn) else { return };
                 let steps = rec["best"]["steps"].as_array().cloned().unwrap_or_default();

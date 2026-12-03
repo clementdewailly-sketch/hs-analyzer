@@ -1,7 +1,8 @@
 //! Le labo de Bob en tâche de fond : il joue des parties simulées (calées sur les vraies, avec
 //! les effets mesurés dans tes parties) pour remplir la table de place prévue affichée en partie.
 //! Il s'active et se désactive dans les réglages ; il tourne doucement (une rafale de parties,
-//! puis une pause) pour ne pas gêner le jeu.
+//! puis une pause) pour ne pas gêner le jeu. Hors partie, il fait aussi les essais des
+//! spécialistes (conseiller contre bot, primes de synergie).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -45,6 +46,7 @@ pub fn spawn(cards: Arc<RwLock<CardDb>>, brain: SharedBrain, settings: Arc<RwLoc
         }
         std::thread::sleep(Duration::from_secs(30));
         let mut saved = Instant::now();
+        let mut trials: u64 = 0;
         loop {
             if !settings.read().unwrap_or_else(|e| e.into_inner()).lab_enabled || cards.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
                 RUNNING.store(false, Ordering::Relaxed);
@@ -98,6 +100,25 @@ pub fn spawn(cards: Arc<RwLock<CardDb>>, brain: SharedBrain, settings: Arc<RwLoc
                     saved = Instant::now();
                 }
                 std::thread::sleep(PAUSE);
+            }
+            // Les spécialistes : écart du labo à tes parties, et (hors partie) un essai du conseiller
+            // contre un bot ordinaire, avec une prime de synergie à l'essai, sur une même partie.
+            brain.lock().unwrap_or_else(|e| e.into_inner()).experts.labo.observe_gaps(Arena::gaps(&seen, &real, 8, cfg.scaling.len()));
+            if settings.read().unwrap_or_else(|e| e.into_inner()).lab_enabled && !hs_core::plugins::in_game() {
+                let w = brain.lock().unwrap_or_else(|e| e.into_inner()).experts.synergies.next_weight();
+                trials += 1;
+                let seed = trials.wrapping_mul(104_729).wrapping_add(table.games);
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| arena.trial(seed, w))) {
+                    Ok([bot, advisor, with]) => {
+                        let mut b = brain.lock().unwrap_or_else(|e| e.into_inner());
+                        b.experts.labo.trial(bot, advisor);
+                        b.experts.synergies.trial(w, advisor, with);
+                        if trials % 10 == 0 {
+                            b.save();
+                        }
+                    }
+                    Err(_) => log::error!("labo : un essai des spécialistes a échoué"),
+                }
             }
             // Recalage : le labo se rapproche des boards réellement vus dans tes parties
             if let Some(gap) = Arena::recalibrate(&mut cfg, &seen, &real, 8) {
