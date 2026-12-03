@@ -59,37 +59,49 @@ function minion(m, { badge = "", cls = "" } = {}) {
 const richText = (t) => esc(t).replace(/&lt;(\/?)([bi])&gt;/g, "<$1$2>");
 const plain = (t) => String(t || "").replace(/<\/?[bi]>/g, "");
 
-/** Carte complète (offres, board) : portrait, nom, texte avec ses vraies valeurs, stats. */
-function card(m, { badge = "", cls = "" } = {}) {
-  const art = [m.taunt && "taunt", m.divine_shield && "shield", m.reborn && "reborn", m.stealth && "stealth"].filter(Boolean).join(" ");
+/** Mots-clés lisibles d'un serviteur (pour le détail au survol). */
+function keywords(m) {
+  return [m.taunt && "Provocation", m.divine_shield && "Bouclier divin", m.reborn && "Réincarnation", m.venomous && "Venimosité",
+    m.windfury > 1 && "Furie des vents", m.stealth && "Camouflage", m.resilient && "Résilience", m.rally && "Ralliement",
+    (m.special || []).includes("DEATHRATTLE") && "Râle d'agonie"].filter(Boolean);
+}
+
+/** Détail d'une carte, affiché au survol (ou au focus clavier) : texte, types, mots-clés. */
+function tip(name, meta, text, extra = "") {
+  return `<div class="tip" role="tooltip"><b>${esc(name)}</b><small>${esc(meta)}</small>${text ? `<p>${richText(text)}</p>` : ""}${extra}</div>`;
+}
+
+/** Carte du tour, compacte : portrait, nom, stats, mots-clés en icônes. Le texte vient au survol. */
+function card(m, { badge = "", cls = "", use = null } = {}) {
+  const art = [m.taunt && "taunt", m.divine_shield && "shield", m.reborn && "reborn", m.stealth && "stealth", m.resilient && "resilient"].filter(Boolean).join(" ");
   const marks = [];
   if ((m.special || []).includes("DEATHRATTLE")) marks.push(icon("i-skull", "dr"));
   if (m.poisonous || m.venomous) marks.push(icon("i-drop", "venom"));
   if (m.windfury > 1) marks.push(icon("i-wind", "wind"));
   const tier = Math.max(1, Math.min(7, m.tier || 1));
-  const races = (m.races || []).filter((r) => r !== "INVALID").map((r) => (r === "ALL" ? "Tous" : RACE1[r] || r)).join(" · ");
-  const title = `${m.name}${m.golden ? " (doré)" : ""}, ${m.atk}/${m.hp}, niveau ${m.tier}${m.text ? `\n${plain(m.text)}` : ""}`;
-  return `<article class="mc ${m.golden ? "golden " : ""}${cls}" title="${esc(title)}">
+  const races = (m.races || []).filter((r) => r !== "INVALID").map((r) => (r === "ALL" ? "Tous" : RACE1[r] || r)).join(", ");
+  const meta = [`Niveau ${m.tier}`, races, `${m.atk}/${m.hp}`, ...keywords(m)].filter(Boolean).join(" · ");
+  const useTag = use == null ? "" : `<span class="use" title="Part de la force du board qu'elle porte (synergies)">${pct(use)} %</span>`;
+  return `<article class="mc ${m.golden ? "golden " : ""}${cls}" tabindex="0" aria-label="${esc(`${m.name}${m.golden ? " (doré)" : ""}, ${m.atk}/${m.hp}`)}">
     <div class="frame">
       <div class="art ${art}"><div class="face" style="background-image:url('${esc(m.art)}')"></div>
         <div class="tiers">${icon("i-star").repeat(tier)}</div><div class="marks">${marks.join("")}</div></div>
       <h3 class="nm">${esc(m.name)}</h3>
-      <p class="tx">${richText(m.text)}</p>
-      ${races ? `<span class="race">${esc(races)}</span>` : ""}
       <span class="gem atk">${icon("i-gem")}<b${m.atk >= 100 ? ' class="wide"' : ""}>${m.atk}</b></span>
       <span class="gem hp">${icon("i-drop")}<b${m.hp >= 100 ? ' class="wide"' : ""}>${m.hp}</b></span>
-    </div>${badge}</article>`;
+      ${useTag}
+    </div>${tip(`${m.name}${m.golden ? " (doré)" : ""}`, meta, m.text)}${badge}</article>`;
 }
 
 /** Sort de la taverne : illustration, coût, texte. */
-function spellCard(sp, picked) {
-  return `<article class="mc spell${picked ? " picked" : ""}" title="${esc(`${sp.name}, ${sp.cost} pièce${sp.cost > 1 ? "s" : ""}\n${plain(sp.text)}`)}">
+function spellCard(sp, picked, { unit = "pièce", cls = "" } = {}) {
+  const cost = `${sp.cost} ${unit}${sp.cost > 1 ? "s" : ""}`;
+  return `<article class="mc spell${picked ? " picked" : ""} ${cls}" tabindex="0" aria-label="${esc(`${sp.name}, ${cost}`)}">
     <div class="frame">
       <div class="art"><div class="face" style="background-image:url('${esc(sp.art)}')"></div></div>
       <h3 class="nm">${esc(sp.name)}</h3>
-      <p class="tx">${richText(sp.text)}</p>
-      <span class="gem cost">${icon("i-coin")}<b>${sp.cost}</b></span>
-    </div><div class="badges">${picked ? `<span class="pick">Conseillé</span>` : ""}</div></article>`;
+      <span class="gem cost">${icon(unit === "Chronum" ? "i-gem" : "i-coin")}<b>${sp.cost}</b></span>
+    </div>${tip(sp.name, cost, sp.text)}<div class="badges">${picked ? `<span class="pick">Conseillé</span>` : ""}</div></article>`;
 }
 const cards = (list, empty, opts) => (list && list.length ? list.map((m) => card(m, opts && opts(m))).join("") : `<span class="empty">${empty}</span>`);
 const RACE1 = {
@@ -152,6 +164,7 @@ function render(p) {
   $("side").dataset.phase = s.phase;
   renderHeroes(s, find("ai", "heroes"));
   renderPlan(s, adv);
+  renderSynergy(s, find("tavern", "synergy"));
   bobComment(s, adv);
   renderFight(s, fight, fighting);
   renderNext(s, find("combat_sim", "preview"));
@@ -172,8 +185,19 @@ function renderFacts(s, find) {
     <span class="fact" title="Niveau de taverne">${icon("i-star", "star")}<b>${s.tier || "–"}</b></span>
     <span class="fact" title="Pièces d'or">${icon("i-coin", "coin")}<b>${s.gold}</b></span>
     ${forecastFact(s, find)}
+    ${altFact(s)}
     ${deityFact(s.deity)}
     ${s.duo ? `<span class="phase duo" title="Les conseils sont calculés comme en solo pour l'instant">Mode Duo, conseils approximatifs</span>` : ""}`);
+}
+
+// Taverne distordue (saison 15) : 2 Chronum à dépenser aux tours 6 et 9
+function altFact(s) {
+  if (s.phase === "over") return "";
+  if (s.alt_tavern) return `<span class="fact warp" title="Tu as 2 Chronum : une carte à 2, ou deux cartes à 1">${icon("i-gem")}Taverne distordue</span>`;
+  if (s.alt_tavern_in == null) return "";
+  const n = s.alt_tavern_in;
+  const when = n <= 0 ? "ce tour" : n === 1 ? "au prochain tour" : `dans <b>${n}</b> tours`;
+  return `<span class="fact warp" title="La taverne distordue ouvre au début du tour : 2 Chronum pour des cartes chronodistordues (niveau 3 au tour 6, niveau 5 au tour 9)">${icon("i-gem")}Taverne distordue ${when}</span>`;
 }
 
 const DEITY_ART = { BGFYM_000: "C'Thun", BGFYM_009: "N'Zoth", BGFYM_011: "Y'Shaarj" };
@@ -246,8 +270,29 @@ function renderStage(s, adv, fight, fighting) {
   const shop = s.phase === "shop" && s.tavern;
   const showFight = fight && (fighting || s.phase === "over");
   let topTitle, top, topPills = "", mine = s.board, mineTitle = "Ton board", topCount = 7;
+  const disc = s.discover && !s.discover.chosen && s.phase === "shop" ? s.discover : null;
 
-  if (shop) {
+  if (disc) {
+    // Découverte en cours (taverne distordue, récompense de triple…) : ses cartes, et le conseil
+    const da = adv.find((a) => a.plugin === "tavern" && a.key === "discover");
+    const advice = da && da.data.advice.turn === s.turn && da.data.advice.source === disc.source ? da.data.advice : null;
+    const best = advice && advice.ranked[0] ? advice.ranked[0].picks : [];
+    const alt = disc.budget != null;
+    topTitle = alt ? "Taverne distordue" : disc.source_name || "Découverte";
+    topPills = alt ? pill(`${icon("i-gem")}<b>${disc.budget}</b> Chronum`, "warp", "Les Chronum non dépensés sont perdus") : advice ? "" : pill("calcul…");
+    top = disc.options.map((id, i) => {
+      const m = (disc.minions || [])[i];
+      const picked = best.includes(i);
+      const cost = (disc.costs || [])[i];
+      if (m) {
+        const badge = `<div class="badges">${picked ? `<span class="pick">Conseillé</span>` : ""}${cost != null ? `<span class="soft">${cost} Chronum</span>` : ""}</div>`;
+        return card(m, { badge, cls: picked ? "picked" : "" });
+      }
+      const sp = { name: disc.names[i], cost: cost ?? 0, art: `https://art.hearthstonejson.com/v1/256x/${id}.jpg`, text: "" };
+      return spellCard(sp, picked, { unit: alt ? "Chronum" : "pièce" });
+    }).join("");
+    topCount = disc.options.length;
+  } else if (shop) {
     const tav = s.tavern;
     const planAdv = adv.find((a) => a.plugin === "tavern" && a.key === "plan");
     const rec = planAdv && planAdv.data.rec.turn === s.turn ? planAdv.data.rec : null;
@@ -288,7 +333,11 @@ function renderStage(s, adv, fight, fighting) {
   $("seam").classList.toggle("versus", !!showFight && !shop);
   $("mine-title").textContent = mineTitle;
   setHTML($("me-pills"), [power(s.hero_power), ...(s.trinkets || []).map(power)].filter(Boolean).join(""));
-  setHTML($("my-board"), cards(mine, "Aucun serviteur sur ton board."));
+  // Part de la force du board portée par chaque carte (synergies), sur le board du tour
+  const syn = adv.find((a) => a.plugin === "tavern" && a.key === "synergy");
+  const shares = syn && shop && syn.data.board.turn === s.turn && syn.data.board.cards.length === (mine || []).length
+    ? syn.data.board.cards.map((c) => c.share) : null;
+  setHTML($("my-board"), mine && mine.length ? mine.map((m, i) => card(m, { use: shares ? shares[i] : null })).join("") : `<span class="empty">Aucun serviteur sur ton board.</span>`);
   const hand = shop ? s.hand || [] : [];
   show($("row-hand"), hand.length > 0);
   setHTML($("hand-board"), board(hand, ""));
@@ -350,6 +399,22 @@ function renderPlan(s, adv) {
   if (b.lethal >= 0.01) sub = `Risque de mort ${pct(b.lethal)} %. ` + sub;
   if (b.synergies && b.synergies.length) sub = `Synergies : ${b.synergies.join(", ")}. ` + sub;
   $("plan-sub").textContent = sub;
+}
+
+// Synergies du board : ce que chaque carte porte, les duos et trios qui comptent
+function renderSynergy(s, syn) {
+  const b = syn && syn.data.board;
+  const on = s.phase === "shop" && b && b.turn === s.turn && b.cards.length > 1;
+  show($("card-syn"), !!on);
+  if (!on) return;
+  const sorted = [...b.cards].sort((x, y) => y.share - x.share);
+  const bars = sorted.map((c) => `<li><span class="nm">${esc(c.name)}</span><span class="bar"><i style="width:${Math.max(2, pct(c.share))}%"></i></span><b>${pct(c.share)} %</b></li>`).join("");
+  const combo = (x) => `<li class="${x.value >= 0 ? "up" : "down"}"><span>${esc(x.names.join(" + "))}</span><b>${x.value >= 0 ? "+" : "−"}${Math.abs(pct(x.value))} %</b></li>`;
+  const duos = b.pairs.slice(0, 4).map(combo).join("");
+  const trios = (b.trios || []).slice(0, 2).map(combo).join("");
+  setHTML($("syn-cards"), bars);
+  setHTML($("syn-combos"), duos + trios);
+  $("syn-sub").textContent = `${pct(b.synergy)} % de la force vient des cartes ensemble. Mesuré sur ${num(b.combats)} combats : chaque groupe de cartes du board contre tes prochains adversaires.`;
 }
 
 function renderFight(s, fight, fighting) {

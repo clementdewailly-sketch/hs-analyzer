@@ -141,6 +141,9 @@ impl Table {
     }
 
     pub fn get(&self, card_id: &str, kind: &str) -> Option<&Stat> {
+        if ignored(card_id) {
+            return None;
+        }
         self.0.get(&format!("{card_id}|{kind}"))
     }
 }
@@ -210,6 +213,8 @@ pub fn ignored(card_id: &str) -> bool {
         || card_id.starts_with("TB_BaconShop_3ofKind")
         || card_id.starts_with("TB_BaconShop_CheckTriples")
         || card_id.starts_with("TB_BaconShop_UpdateDmgCap")
+        // Taverne distordue : ses Chronum passent par les ressources du joueur
+        || card_id.starts_with("BG34_BlackMarket")
 }
 
 /// Blocs du journal pendant le recrutement.

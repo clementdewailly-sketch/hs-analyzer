@@ -125,6 +125,8 @@ pub struct Choice {
     /// Carte à l'origine du choix (« GameEntity » pour le choix du héros)
     pub source: String,
     pub options: Vec<String>,
+    /// Entités proposées (pour lire leurs tags : coût en Chronum, stats…)
+    pub entities: Vec<u32>,
 }
 
 /// Valeur `cardId=` d'une description d'entité « [entityName=… cardId=X player=N] ».
@@ -190,6 +192,8 @@ impl Parser {
                 c.source = if src.starts_with('[') { card_id_of(src) } else { src.to_string() };
             } else if t.starts_with("Entities[") {
                 c.options.push(card_id_of(t));
+                let id = t.split_once(" id=").and_then(|(_, r)| r.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+                c.entities.push(id);
             }
         }
     }

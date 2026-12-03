@@ -79,13 +79,23 @@ pub struct Config {
     pub tier_yield: f64,
     /// Décalage des courbes de niveau des styles (en tours, pour coller aux vrais lobbys)
     pub curve_shift: i32,
+    /// Part des effets de cartes (mesurés, lus, bonus de la taverne) gardée à chaque tour : quand le
+    /// labo gonfle sans budget à retirer, c'est elle qui baisse (index = tour, 1 par défaut)
+    #[serde(default)]
+    pub effects: Vec<f64>,
+}
+
+impl Config {
+    fn effects_at(&self, round: usize) -> f64 {
+        self.effects.get(round).copied().unwrap_or(1.0)
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
         // Point de départ avant calibrage : de quoi suivre à peu près une partie moyenne.
         let scaling = (0..=MAX_ROUNDS).map(|r| 1.5 * (1.32f64).powi(r as i32)).collect();
-        Config { players: 8, scaling, spread: 0.45, drift: 0.0, tier_yield: 1.0, curve_shift: 0 }
+        Config { players: 8, scaling, spread: 0.45, drift: 0.0, tier_yield: 1.0, curve_shift: 0, effects: Vec::new() }
     }
 }
 
@@ -218,11 +228,13 @@ pub struct Arena<'a> {
     boards: RefCell<Vec<(usize, Side)>>,
     /// Parties en Duo : 4 équipes de deux, PV partagés, combats en relais
     pub duo: bool,
+    /// Taverne distordue : serviteurs chronodistordus des niveaux 3 et 5
+    timewarped: [Vec<String>; 2],
 }
 
 impl<'a> Arena<'a> {
     pub fn new(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Self {
-        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new(), spells: Vec::new(), guided: None, synergy: 0.0, boards: RefCell::new(Vec::new()), duo: false }
+        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new(), spells: Vec::new(), guided: None, synergy: 0.0, boards: RefCell::new(Vec::new()), duo: false, timewarped: [fx.timewarped(3), fx.timewarped(5)] }
     }
 
     /// Les bots appliquent ce que chaque carte fait vraiment (mesuré dans le Power.log).
@@ -286,6 +298,7 @@ impl<'a> Arena<'a> {
         if b.board.is_empty() || stats <= 0.0 {
             return;
         }
+        let stats = stats * self.cfg.effects_at(self.round.get());
         let n = (targets.round() as usize).clamp(1, b.board.len());
         let mut idx: Vec<usize> = (0..b.board.len()).collect();
         idx.shuffle(rng);
@@ -391,7 +404,7 @@ impl<'a> Arena<'a> {
                 }
             }
         }
-        if let Some(v) = best.filter(|v| *v > 0.0) {
+        if let Some(v) = best.filter(|v| *v > 0.0).map(|v| v * self.cfg.effects_at(round)) {
             m.atk += (v * 0.5).round() as i32;
             m.hp += (v * 0.5).round() as i32;
         }
@@ -595,6 +608,7 @@ impl<'a> Arena<'a> {
         let gold0 = gold;
         let mut spent = 0;
         b.up_cost = (b.up_cost - 1).max(0);
+        self.alt_tavern(b, round, rng);
         self.play_hand(b, round, &mut gold, rng);
         if self.guided == Some(b.pid) {
             self.shop_advised(b, round, lobby, taken, rng, &mut gold, &mut spent);
@@ -802,6 +816,29 @@ impl<'a> Arena<'a> {
         out
     }
 
+    /// Taverne distordue (tours 6 et 9, saison 15) : 2 Chronum, deux offres à 2 et deux à 1 (plus
+    /// un sort, ignoré ici). Le bot prend la grosse carte ou les deux petites, selon leur valeur.
+    fn alt_tavern(&self, b: &mut Bot, round: usize, rng: &mut SmallRng) {
+        let list = match round {
+            6 => &self.timewarped[0],
+            9 => &self.timewarped[1],
+            _ => return,
+        };
+        if list.len() < 4 || b.hand.len() >= MAX_HAND {
+            return;
+        }
+        let offers: Vec<Minion> = list.choose_multiple(rng, 4).map(|id| self.fx.make(id)).collect();
+        let v = |m: &Minion| value(m, b.focus);
+        let big = if v(&offers[0]) >= v(&offers[1]) { 0 } else { 1 };
+        let room = 7 + MAX_HAND - b.board.len() - b.hand.len();
+        let picks: Vec<usize> = if room >= 2 && v(&offers[2]) + v(&offers[3]) > v(&offers[big]) { vec![2, 3] } else { vec![big] };
+        for i in picks {
+            let mut m = offers[i].clone();
+            m.tier = m.tier.max(1);
+            b.hand.push(m);
+        }
+    }
+
     /// Copies non dorées d'une carte, sur le board et en main.
     fn copies(&self, b: &Bot, card_id: &str) -> usize {
         let base = self.pool.base_id(card_id);
@@ -919,8 +956,20 @@ impl Arena<'_> {
             gaps.push(ratio.ln().abs());
             // Le budget de ce tour bouge d'un petit pas vers ce qui manque (ou ce qui déborde)
             // (un budget tombé à zéro repart d'un petit montant s'il manque des stats)
-            let cur = if ratio > 1.0 { cfg.scaling[round].max(0.5) } else { cfg.scaling[round] };
-            cfg.scaling[round] = (cur * ratio.powf(0.3).clamp(0.85, 1.2)).max(0.0);
+            let step = ratio.powf(0.3).clamp(0.85, 1.2);
+            if cfg.effects.len() < cfg.scaling.len() {
+                cfg.effects.resize(cfg.scaling.len(), 1.0);
+            }
+            let e = cfg.effects[round];
+            if ratio < 1.0 && cfg.scaling[round] < 0.5 {
+                // Plus de budget à retirer : on modère les effets des cartes de ce tour
+                cfg.effects[round] = (e * step).max(0.3);
+            } else if ratio > 1.0 && e < 1.0 {
+                cfg.effects[round] = (e * step).min(1.0);
+            } else {
+                let cur = if ratio > 1.0 { cfg.scaling[round].max(0.5) } else { cfg.scaling[round] };
+                cfg.scaling[round] = (cur * step).max(0.0);
+            }
         }
         (!gaps.is_empty()).then(|| (gaps.iter().sum::<f64>() / gaps.len() as f64).exp())
     }

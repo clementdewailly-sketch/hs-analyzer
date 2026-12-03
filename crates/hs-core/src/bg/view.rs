@@ -219,6 +219,9 @@ pub struct BgState {
     pub next_opponent_mate: Option<i64>,
     /// Ma Divinité (sceau de la saison), si j'en ai une
     pub deity: Option<crate::sim::Deity>,
+    /// Taverne distordue : tours de recrutement avant la prochaine (None : plus aucune), en cours
+    pub alt_tavern_in: Option<i64>,
+    pub alt_tavern: bool,
 }
 
 /// Taverne de Bob pendant le recrutement.
@@ -291,6 +294,17 @@ pub struct Discover {
     pub options: Vec<String>,
     pub names: Vec<String>,
     pub chosen: Option<String>,
+    /// Taverne distordue : coût de chaque carte en Chronum, et Chronum disponibles
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub costs: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<i64>,
+    /// Ce qui est proposé, lu dans le journal (None pour un sort ou un pouvoir)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub minions: Vec<Option<MinionView>>,
+    /// Texte de chaque carte proposée (sans balises), pour estimer un sort
+    #[serde(skip)]
+    pub texts: Vec<String>,
 }
 
 /// Les héros proposés en début de partie.

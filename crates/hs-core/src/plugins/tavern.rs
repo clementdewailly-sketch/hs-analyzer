@@ -10,9 +10,11 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{Ctx, Plugin};
-use crate::bg::advisor::{self, Opponent, Recommendation, RecruitInput, Step};
+use crate::bg::advisor::{self, DiscoverAdvice, Opponent, Recommendation, RecruitInput, Step};
 use crate::bg::pool::{Odds, Pool};
 use crate::bg::projection;
+use crate::bg::synergy::{self, BoardSynergy};
+use crate::bg::view::Discover;
 use crate::bg::{BgEvent, BgState, MinionView};
 use crate::sim::engine::{race_bits, RACES};
 use crate::sim::{Effects, Side};
@@ -23,12 +25,18 @@ struct Job {
     seq: u64,
     input: RecruitInput,
     pool: Arc<Pool>,
+    /// Une découverte à conseiller (sinon le plan du tour)
+    discover: Option<Discover>,
+    /// Synergies du board (au lieu du plan)
+    synergy: bool,
 }
 
 struct Done {
     seq: u64,
     input: RecruitInput,
     rec: Option<Recommendation>,
+    disc: Option<DiscoverAdvice>,
+    syn: Option<BoardSynergy>,
 }
 
 /// Un tour du débrief : le plan conseillé et ce que le board réellement posé valait.
@@ -46,6 +54,13 @@ pub struct Tavern {
     pool: Option<Arc<Pool>>,
     worker: Option<(Sender<Job>, Receiver<Done>)>,
     seq: u64,
+    /// Les découvertes ont leur propre fil, pour ne pas chasser le plan du tour
+    dworker: Option<(Sender<Job>, Receiver<Done>)>,
+    dseq: u64,
+    /// Synergies du board : leur propre fil aussi, recalculées quand le board change
+    sworker: Option<(Sender<Job>, Receiver<Done>)>,
+    sseq: u64,
+    syn_key: String,
     /// Empreinte de la dernière demande (on ne recalcule pas un état identique)
     last_key: String,
     /// Dernier plan conseillé et sa demande (pour le débrief)
@@ -55,7 +70,7 @@ pub struct Tavern {
 
 impl Tavern {
     pub fn new() -> Self {
-        Tavern { pool: None, worker: None, seq: 0, last_key: String::new(), last: None, debrief: Vec::new() }
+        Tavern { pool: None, worker: None, seq: 0, dworker: None, dseq: 0, sworker: None, sseq: 0, syn_key: String::new(), last_key: String::new(), last: None, debrief: Vec::new() }
     }
 
     fn worker(&mut self, fx: &Arc<RwLock<Effects>>) -> &Sender<Job> {
@@ -88,11 +103,18 @@ fn spawn_worker(fx: Arc<RwLock<Effects>>) -> (Sender<Job>, Receiver<Done>) {
                 while let Ok(newer) = job_rx.try_recv() {
                     job = newer;
                 }
-                let rec = {
+                let (mut rec, mut disc, mut syn) = (None, None, None);
+                {
                     let fx = fx.read().unwrap_or_else(|e| e.into_inner());
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| advisor::advise(&job.input, &job.pool, &fx))).ok()
-                };
-                if done_tx.send(Done { seq: job.seq, input: job.input, rec }).is_err() {
+                    if job.synergy {
+                        syn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| board_synergy(&job.input, &job.pool, &fx))).ok();
+                    } else if let Some(d) = &job.discover {
+                        disc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| advisor::advise_discover(&job.input, d, &job.pool, &fx))).ok();
+                    } else {
+                        rec = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| advisor::advise(&job.input, &job.pool, &fx))).ok();
+                    }
+                }
+                if done_tx.send(Done { seq: job.seq, input: job.input, rec, disc, syn }).is_err() {
                     return;
                 }
             }
@@ -230,6 +252,61 @@ fn describe(rec: &Recommendation) -> String {
     text
 }
 
+/// Synergies du board contre les adversaires du plan (les 3 plus lourds, sinon des boards types).
+fn board_synergy(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> BoardSynergy {
+    let mut opps: Vec<Opponent> = inp.opponents.clone();
+    if opps.is_empty() {
+        opps = advisor::synthetic_opponents(inp, pool, fx);
+    }
+    opps.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    let opps: Vec<(f64, Side)> = opps.into_iter().take(3).map(|o| (o.weight, o.side)).collect();
+    let me = Side {
+        tier: inp.tier,
+        hero_hp: inp.hp.max(1) as i32,
+        hand: inp.hand.iter().map(|m| m.to_sim(fx)).collect(),
+        gem_bonus: inp.gem_bonus,
+        hero_power: inp.hero_power.clone(),
+        hp_sdn: inp.hp_sdn,
+        turn: inp.turn as i32,
+        deity: inp.deity.clone(),
+        ..Default::default()
+    };
+    synergy::analyze(inp.turn, &inp.board, &me, &opps, fx, 300)
+}
+
+fn describe_synergy(b: &BoardSynergy) -> String {
+    let pct = |x: f64| (x * 100.0).round();
+    let mut parts = Vec::new();
+    if let Some(c) = b.cards.iter().max_by(|x, y| x.utility.total_cmp(&y.utility)) {
+        parts.push(format!("{} porte {} % de la force du board", c.name, pct(c.share)));
+    }
+    if let Some(p) = b.pairs.first().filter(|p| p.value > 0.0) {
+        parts.push(format!("meilleur duo : {} ({:+} % de force ensemble)", p.names.join(" + "), pct(p.value)));
+    }
+    if let Some(c) = b.cards.iter().min_by(|x, y| x.utility.total_cmp(&y.utility)).filter(|c| c.utility < 0.02 && c.tavern < 1.0) {
+        parts.push(format!("{} n'apporte presque rien en combat", c.name));
+    }
+    let mut t = parts.join(" ; ");
+    if !t.is_empty() {
+        t.push('.');
+    }
+    t
+}
+
+fn describe_discover(a: &DiscoverAdvice) -> String {
+    let Some(best) = a.ranked.first() else { return String::new() };
+    let what = best.names.join(" + ");
+    let mut text = match a.budget {
+        Some(b) => format!("Avec tes {b} Chronum, prends {what}"),
+        None => format!("Prends {what}"),
+    };
+    text.push_str(&format!(" (victoire estimée {} %).", (best.win * 100.0).round()));
+    if let Some(second) = a.ranked.get(1) {
+        text.push_str(&format!(" Sinon : {} ({:+.1}).", second.names.join(" + "), second.delta - best.delta));
+    }
+    text
+}
+
 fn step_text(s: &Step) -> String {
     match s.kind {
         "sell" => format!("vends {}", s.name),
@@ -241,6 +318,38 @@ fn step_text(s: &Step) -> String {
 }
 
 impl Tavern {
+    /// Ce que voit le conseiller : board, main, taverne, or, adversaires projetés.
+    fn input(&mut self, st: &BgState, ctx: &Ctx) -> Option<(RecruitInput, Vec<serde_json::Value>, crate::bg::view::TavernView)> {
+        let tav = st.tavern.clone()?;
+        let pool = self.pool(ctx.fx);
+        let (opponents, intel) = opponents(st, ctx, &pool);
+        let mut seen: Vec<&MinionView> = st.board.iter().chain(&st.hand).collect();
+        for kb in ctx.tracker.known_boards().values() {
+            seen.extend(kb.board.iter());
+        }
+        let input = RecruitInput {
+            turn: st.turn,
+            gold: st.gold,
+            tier: st.tier.max(1) as i32,
+            upgrade_cost: tav.upgrade_cost,
+            reroll_cost: tav.reroll_cost,
+            hp: st.me.as_ref().map_or(30, |h| h.hp),
+            taken: pool.taken(seen),
+            board: st.board.clone(),
+            hand: st.hand.clone(),
+            offers: tav.offers.clone(),
+            gem_bonus: st.gem_bonus,
+            hero_power: st.hero_power.as_ref().map_or(String::new(), |p| p.card_id.clone()),
+            hp_sdn: st.hero_power.as_ref().map_or([0; 4], |p| p.sdn),
+            opponents,
+            lobby: ctx.tracker.lobby_races(),
+            spells: tav.spell_offers.clone(),
+            deity: st.deity.clone(),
+            synergy: 0.0,
+        };
+        Some((input, intel, tav))
+    }
+
     /// Fin du recrutement : le board réellement posé, évalué contre les mêmes adversaires que le
     /// plan conseillé.
     fn debrief_turn(&mut self, snap: &crate::bg::CombatSnapshot, ctx: &mut Ctx) {
@@ -312,35 +421,22 @@ impl Plugin for Tavern {
                 ctx.clear(NAME, "odds");
                 self.debrief_turn(snap, ctx);
             }
+            BgEvent::DiscoverOffered(d) if ctx.live && ctx.tracker.phase == "shop" => {
+                let st = ctx.tracker.state(ctx.game);
+                let Some((input, _, _)) = self.input(&st, ctx) else { return };
+                self.dseq += 1;
+                let job = Job { seq: self.dseq, input, pool: self.pool(ctx.fx), discover: Some(d.clone()), synergy: false };
+                let (tx, _) = self.dworker.get_or_insert_with(|| spawn_worker(ctx.fx_shared.clone()));
+                let _ = tx.send(job);
+            }
+            BgEvent::DiscoverChosen(_) => {
+                self.dseq += 1;
+                ctx.clear(NAME, "discover");
+            }
             BgEvent::ShopStart { .. } | BgEvent::TavernChanged if ctx.live && ctx.tracker.phase == "shop" => {
                 let st = ctx.tracker.state(ctx.game);
-                let Some(tav) = st.tavern.clone() else { return };
+                let Some((input, intel, tav)) = self.input(&st, ctx) else { return };
                 let pool = self.pool(ctx.fx);
-                let (opponents, intel) = opponents(&st, ctx, &pool);
-                let mut seen: Vec<&MinionView> = st.board.iter().chain(&st.hand).collect();
-                for kb in ctx.tracker.known_boards().values() {
-                    seen.extend(kb.board.iter());
-                }
-                let input = RecruitInput {
-                    turn: st.turn,
-                    gold: st.gold,
-                    tier: st.tier.max(1) as i32,
-                    upgrade_cost: tav.upgrade_cost,
-                    reroll_cost: tav.reroll_cost,
-                    hp: st.me.as_ref().map_or(30, |h| h.hp),
-                    taken: pool.taken(seen),
-                    board: st.board.clone(),
-                    hand: st.hand.clone(),
-                    offers: tav.offers.clone(),
-                    gem_bonus: st.gem_bonus,
-                    hero_power: st.hero_power.as_ref().map_or(String::new(), |p| p.card_id.clone()),
-                    hp_sdn: st.hero_power.as_ref().map_or([0; 4], |p| p.sdn),
-                    opponents,
-                    lobby: ctx.tracker.lobby_races(),
-                    spells: tav.spell_offers.clone(),
-                    deity: st.deity.clone(),
-                    synergy: 0.0,
-                };
                 ctx.advise(NAME, "lobby", "Le lobby".into(), String::new(), "info", json!({ "kind": "lobby", "turn": st.turn, "players": intel }));
                 let k = key(&input);
                 if k == self.last_key || tav.offers.is_empty() {
@@ -358,7 +454,16 @@ impl Plugin for Tavern {
                     json!({ "kind": "odds", "races": races, "pairs": pairs, "lobby": tav.lobby_races, "gold": input.gold, "reroll_cost": input.reroll_cost }),
                 );
                 self.seq += 1;
-                let job = Job { seq: self.seq, input, pool };
+                // Synergies du board : seulement quand le board a changé
+                let sk = input.board.iter().map(|m| format!("{}:{}:{}", m.card_id, m.atk, m.hp)).collect::<Vec<_>>().join(",");
+                if sk != self.syn_key && !input.board.is_empty() {
+                    self.syn_key = sk;
+                    self.sseq += 1;
+                    let job = Job { seq: self.sseq, input: input.clone(), pool: pool.clone(), discover: None, synergy: true };
+                    let (tx, _) = self.sworker.get_or_insert_with(|| spawn_worker(ctx.fx_shared.clone()));
+                    let _ = tx.send(job);
+                }
+                let job = Job { seq: self.seq, input, pool, discover: None, synergy: false };
                 let _ = self.worker(ctx.fx_shared).send(job);
             }
             _ => {}
@@ -366,8 +471,23 @@ impl Plugin for Tavern {
     }
 
     fn poll(&mut self, ctx: &mut Ctx) -> bool {
-        let Some((_, rx)) = self.worker.as_ref() else { return false };
         let mut changed = false;
+        if let Some((_, rx)) = self.sworker.as_ref() {
+            while let Ok(done) = rx.try_recv() {
+                let Some(b) = done.syn.filter(|_| done.seq == self.sseq) else { continue };
+                ctx.advise(NAME, "synergy", "Synergies du board".into(), describe_synergy(&b), "info", json!({ "kind": "synergy", "board": b }));
+                changed = true;
+            }
+        }
+        if let Some((_, rx)) = self.dworker.as_ref() {
+            while let Ok(done) = rx.try_recv() {
+                let Some(a) = done.disc.filter(|_| done.seq == self.dseq) else { continue };
+                let text = describe_discover(&a);
+                ctx.advise(NAME, "discover", a.source_name.clone(), text, "good", json!({ "kind": "discover", "advice": a }));
+                changed = true;
+            }
+        }
+        let Some((_, rx)) = self.worker.as_ref() else { return changed };
         while let Ok(done) = rx.try_recv() {
             if done.seq != self.seq {
                 continue;

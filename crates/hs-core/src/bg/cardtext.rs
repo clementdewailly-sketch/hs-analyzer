@@ -13,9 +13,10 @@ use std::sync::RwLock;
 
 use crate::sim::engine::race_bit;
 
-/// Les textes lus pèsent environ 3,5 fois moins que ce qu'on mesure en vrai partie (les valeurs
-/// grandissent pendant la partie, les effets se combinent) : correction calée au labo.
-pub const TEXT_FACTOR: f64 = 3.5;
+/// Ce qu'une carte rapporte vraiment, par rapport à ce que dit son texte (les valeurs grandissent
+/// pendant la partie, les effets se combinent) : ×2,0 en médiane sur les 25 cartes mesurées dans
+/// les parties de Bébou et lues (spécialiste de la taverne, décembre 2026 ; ×3,5 avant, calé au labo).
+pub const TEXT_FACTOR: f64 = 2.0;
 
 static TEXTS: RwLock<Option<HashMap<String, TextFx>>> = RwLock::new(None);
 static LINKS: RwLock<Option<HashMap<String, (u16, u16)>>> = RwLock::new(None);

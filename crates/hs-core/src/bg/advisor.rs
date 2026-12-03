@@ -275,6 +275,9 @@ fn build_plans(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Plan> {
             // le reste du board est vendu ; un achat écarté rend le plan inutile.
             let mut order: Vec<usize> = (0..units.len()).collect();
             order.sort_by(|a, b| units[*b].worth.total_cmp(&units[*a].worth));
+            // Les cartes qui agissent depuis la main (Éclaireur véloce) y restent.
+            let in_hand = |u: &Unit| fx.fx_of(&u.base) == crate::sim::Fx::FlightyScout && !u.golden;
+            order.retain(|&i| !in_hand(&units[i]));
             let keep: Vec<bool> = {
                 let mut k = vec![false; units.len()];
                 for &i in order.iter().take(MAX_BOARD) {
@@ -282,7 +285,19 @@ fn build_plans(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Plan> {
                 }
                 k
             };
-            if units.iter().zip(&keep).any(|(u, k)| !k && matches!(u.from, Origin::Offer(_))) {
+            // Un achat qui ne tient pas sur le board peut attendre en main s'il y a de la place et
+            // qu'il prépare un triple (ou s'il agit depuis la main) ; sinon le plan est inutile.
+            let to_hand = units.iter().zip(&keep).filter(|(u, k)| !**k && !matches!(u.from, Origin::Board(_) | Origin::Triple)).count();
+            // Copies gardées (board ou main), sans celles qu'on vend
+            let mut kept: HashMap<&str, usize> = HashMap::new();
+            for (u, k) in units.iter().zip(&keep) {
+                if !u.golden && (*k || !matches!(u.from, Origin::Board(_))) {
+                    *kept.entry(u.base.as_str()).or_default() += 1;
+                }
+            }
+            let sells_copy = |u: &Unit| units.iter().zip(&keep).any(|(o, k)| !k && matches!(o.from, Origin::Board(_)) && o.base == u.base);
+            let waits = |u: &Unit| in_hand(u) || (!u.golden && kept.get(u.base.as_str()).copied().unwrap_or(0) >= 2 && !sells_copy(u));
+            if inp.hand.len().max(to_hand) > 10 || units.iter().zip(&keep).any(|(u, k)| !k && matches!(u.from, Origin::Offer(_)) && !waits(u)) {
                 continue;
             }
             let sold: Vec<&Unit> = units.iter().zip(&keep).filter(|(u, k)| !**k && matches!(u.from, Origin::Board(_))).map(|(u, _)| u).collect();
@@ -306,6 +321,12 @@ fn build_plans(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Plan> {
                         board.push(u);
                     }
                     (Origin::Hand(_), false) => hand_left.push(u.m),
+                    (Origin::Offer(_), false) => {
+                        if let Some(st) = steps.iter_mut().rev().find(|s| s.kind == "buy" && s.card_id == u.card_id && !s.name.ends_with(')')) {
+                            st.name.push_str(" (à garder en main)");
+                        }
+                        hand_left.push(u.m);
+                    }
                     (_, true) => board.push(u),
                     _ => {}
                 }
@@ -313,6 +334,7 @@ fn build_plans(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Plan> {
             // Deux plans au même board final : on garde celui qui laisse le plus d'or.
             let mut key: Vec<String> = board.iter().map(|u| format!("{}:{}:{}", u.card_id, u.m.atk, u.m.hp)).collect();
             key.sort();
+            key.extend(hand_left.iter().map(|m| format!("main:{}", m.card_id)));
             let plan = Plan { upgrade, buys, board, hand_left, steps, gold_left, triples, new_pairs, eval: PlanEval::default() };
             match seen.get(&(upgrade, key.clone())) {
                 Some(&j) if plans[j].gold_left < gold_left => plans[j] = plan,
@@ -516,7 +538,7 @@ pub fn links(items: &[(u16, u16, u16)]) -> Vec<(usize, usize)> {
 }
 
 /// Boards plausibles quand on ne connaît encore personne (début de partie).
-fn synthetic_opponents(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Opponent> {
+pub(crate) fn synthetic_opponents(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Vec<Opponent> {
     let odds = Odds::new(pool, inp.lobby, &inp.taken);
     let mut rng = SmallRng::seed_from_u64(inp.turn as u64 * 7919);
     let size = (inp.turn.max(1) as usize).min(MAX_BOARD);
@@ -638,6 +660,158 @@ fn best_spell<'a>(inp: &'a RecruitInput, board: &[Unit], gold: i64) -> Option<&'
         .filter(|(_, v)| *v > 0.05)
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(s, _)| s)
+}
+
+/// Valeur immédiate d'un sort (ou d'un pouvoir) joué sur ce board, en équivalent PV : effet
+/// mesuré dans tes parties, sinon lu dans son texte.
+fn spell_value(id: &str, board: &[MinionView]) -> f64 {
+    use crate::sim::engine::race_bits;
+    let units: Vec<u16> = board.iter().map(|m| race_bits(&m.races)).collect();
+    let races = |r: u16| units.iter().filter(|b| **b & (r | (1 << 11)) != 0).count();
+    if let Some(s) = crate::bg::tavernfx::stat(id, "POWER", 1) {
+        let n = s.n as f64;
+        return 0.05 * (s.per_trigger() + s.summon_stats as f64 / n) + 0.1 * (s.gold + s.max_gold) as f64 / n + 0.3 * s.to_hand as f64 / n;
+    }
+    crate::bg::cardtext::get(id).filter(|t| t.kind == "POWER").map_or(0.0, |t| {
+        let stats = (t.atk + t.hp) as f64 * t.targets(board.len(), races) as f64 * crate::bg::cardtext::TEXT_FACTOR;
+        0.05 * (stats + t.summons * t.summon_stats as f64) + 0.1 * t.gold as f64 + 0.3 * t.to_hand
+    })
+}
+
+/// Un serviteur représentatif d'un niveau (le 3e quart des stats imprimées), pour une découverte.
+fn typical(tier: i32, pool: &Pool, fx: &Effects) -> Option<MinionView> {
+    let mut c: Vec<&crate::bg::pool::PoolCard> = pool.cards.iter().filter(|c| c.tier == tier).collect();
+    c.sort_by_key(|c| c.atk + c.hp);
+    let pick = c.get(c.len() * 3 / 4)?;
+    let mut m = fx.make(&pick.id);
+    m.tier = tier;
+    Some(MinionView::from_sim(&m))
+}
+
+/// Un sort de la taverne distordue (ou d'une découverte), traduit en ce qu'il change au tour :
+/// serviteurs obtenus, or, board renforcé. Renvoie la valeur qui ne passe pas par le plan.
+fn apply_spell(x: &mut RecruitInput, id: &str, text: &str, pool: &Pool, fx: &Effects) -> f64 {
+    let t = text.to_lowercase();
+    let num = |after: &str| t.split_once(after).and_then(|(_, r)| r.trim_start().split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<i32>().ok());
+    let best = x.board.iter().enumerate().max_by_key(|(_, m)| m.atk + m.hp).map(|(i, _)| i);
+    if t.contains("deuxième pouvoir héroïque") {
+        return 2.0;
+    }
+    if t.contains("niveaux 1, 2 et 3") || t.contains("niveaux 4, 5 et 6") {
+        let tiers = if t.contains("4, 5 et 6") { [4, 5, 6] } else { [1, 2, 3] };
+        x.hand.extend(tiers.iter().filter_map(|&k| typical(k, pool, fx)));
+        return 0.0;
+    }
+    if t.contains("découvre") {
+        if let Some(k) = num("niveau ").or_else(|| t.contains("de votre niveau").then_some(x.tier)) {
+            let n = if t.contains("deux serviteurs") { 2 } else if t.contains("3 serviteurs") { 3 } else { 1 };
+            for _ in 0..n {
+                if let Some(m) = typical(k.clamp(1, 7), pool, fx) {
+                    x.hand.push(m);
+                }
+            }
+            return 0.0;
+        }
+    }
+    if let Some(n) = num("vous gagnez ").filter(|_| t.contains("pièce")) {
+        x.gold += n as i64;
+        return if t.contains("maximum d’or") || t.contains("maximum d'or") { 2.0 } else { 0.0 };
+    }
+    if let Some(i) = best {
+        let m = &mut x.board[i];
+        if t.contains("puis double ses caractéristiques") {
+            m.atk = (m.atk + 2) * 2;
+            m.hp = (m.hp + 2) * 2;
+            return 0.0;
+        }
+        if t.contains("devient doré") {
+            m.atk *= 2;
+            m.hp *= 2;
+            m.golden = true;
+            return 0.0;
+        }
+        if t.contains("copie exacte") {
+            let c = m.clone();
+            x.hand.push(c);
+            return 0.0;
+        }
+    }
+    // Le reste (taverne renforcée, Chronum, armure…) : valeur lue dans le texte, sinon un peu
+    spell_value(id, &x.board).max(1.0)
+}
+
+/// Un choix possible dans une découverte (ou ce qu'on prend avec ses Chronum).
+#[derive(Clone, Debug, Serialize)]
+pub struct DiscoverPick {
+    pub picks: Vec<usize>,
+    pub names: Vec<String>,
+    pub cost: i64,
+    pub score: f64,
+    /// Gain de score sur « ne rien prendre » (équivalent PV)
+    pub delta: f64,
+    pub win: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct DiscoverAdvice {
+    pub turn: i64,
+    pub source: String,
+    pub source_name: String,
+    pub budget: Option<i64>,
+    /// Meilleurs choix d'abord
+    pub ranked: Vec<DiscoverPick>,
+    pub micros: u64,
+}
+
+/// Conseil pour une découverte : chaque option (ou, dans la taverne distordue, chaque lot payable
+/// avec ses Chronum) est ajoutée à la main, puis le tour est replanifié par `advise` ; un sort
+/// compte sa valeur immédiate.
+pub fn advise_discover(inp: &RecruitInput, d: &crate::bg::view::Discover, pool: &Pool, fx: &Effects) -> DiscoverAdvice {
+    let t0 = std::time::Instant::now();
+    let n = d.options.len().min(6);
+    let cost = |i: usize| d.costs.get(i).copied().unwrap_or(0);
+    let mut combos: Vec<Vec<usize>> = (0..n).filter(|&i| d.budget.is_none_or(|b| cost(i) <= b)).map(|i| vec![i]).collect();
+    if let Some(b) = d.budget {
+        for i in 0..n {
+            for j in i + 1..n {
+                if cost(i) + cost(j) <= b {
+                    combos.push(vec![i, j]);
+                }
+            }
+        }
+    }
+    let base = advise(inp, pool, fx).best.score;
+    let mut ranked: Vec<DiscoverPick> = combos
+        .into_iter()
+        .map(|c| {
+            let mut x = inp.clone();
+            let mut extra = 0.0;
+            for &i in &c {
+                match d.minions.get(i).cloned().flatten() {
+                    Some(m) => x.hand.push(m),
+                    None => extra += apply_spell(&mut x, &d.options[i], d.texts.get(i).map_or("", |t| t.as_str()), pool, fx),
+                }
+            }
+            let r = advise(&x, pool, fx);
+            DiscoverPick {
+                names: c.iter().map(|&i| d.names.get(i).cloned().unwrap_or_default()).collect(),
+                cost: c.iter().map(|&i| cost(i)).sum(),
+                score: r.best.score + extra,
+                delta: r.best.score + extra - base,
+                win: r.best.win,
+                picks: c,
+            }
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    DiscoverAdvice {
+        turn: inp.turn,
+        source: d.source.clone(),
+        source_name: d.source_name.clone(),
+        budget: d.budget,
+        ranked,
+        micros: t0.elapsed().as_micros() as u64,
+    }
 }
 
 fn offer_evals(inp: &RecruitInput, plans: &[Plan], best_i: usize, baseline_i: usize) -> Vec<OfferEval> {

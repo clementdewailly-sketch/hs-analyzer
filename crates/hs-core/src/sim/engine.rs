@@ -455,6 +455,8 @@ impl<'a> Combat<'a> {
             return 0;
         }
         t.hp -= amount;
+        effects::on_damage_taken(self, side, uid);
+        let Some(t) = self.get_mut(side, uid) else { return amount };
         if poison || venom {
             t.hp = t.hp.min(0);
         }

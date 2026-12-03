@@ -23,11 +23,40 @@ fn main() {
         let mut last_acc_ts = 0;
         let (mut n, mut hits) = (0, 0);
         let mut last_odds_ts = 0;
+        let mut last_disc = String::new();
+        let mut last_syn = 0;
         let show_plans = std::env::var("PLAN").is_ok();
         for chunk in lines.chunks(200) {
             eng.feed(chunk, true);
             eng.idle(true);
             if show_plans {
+                // Découverte en attente : on attend son conseil
+                let pending = eng.payload().state.and_then(|s| s.discover).filter(|d| d.chosen.is_none()).map(|d| format!("{}{:?}", d.turn, d.options));
+                if let Some(k) = pending.filter(|k| *k != last_disc) {
+                    last_disc = k;
+                    let t = std::time::Instant::now();
+                    while t.elapsed().as_secs() < 30 {
+                        eng.poll();
+                        if let Some(a) = eng.payload().advice.iter().find(|a| a.key == "discover") {
+                            println!("  [{}] {} ({:.0} ms)", a.title, a.text, a.data["advice"]["micros"].as_f64().unwrap_or(0.0) / 1000.0);
+                            for p in a.data["advice"]["ranked"].as_array().into_iter().flatten().take(4) {
+                                println!("      {:<50} coût {} delta {:+6.2} win {:3.0}%", p["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap_or("")).collect::<Vec<_>>().join(" + "), p["cost"], p["delta"].as_f64().unwrap_or(0.0), p["win"].as_f64().unwrap_or(0.0) * 100.0);
+                            }
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+                if let Some(a) = eng.payload().advice.iter().find(|a| a.key == "synergy" && a.ts != last_syn) {
+                    last_syn = a.ts;
+                    let b = &a.data["board"];
+                    println!("  [Synergies T{}] {} | force {:.0} %, synergie x{:.1}, {} combats, {:.0} ms", b["turn"], a.text, b["value"].as_f64().unwrap_or(0.0) * 100.0, b["synergy"].as_f64().unwrap_or(0.0), b["combats"], b["micros"].as_f64().unwrap_or(0.0) / 1000.0);
+                    let c: Vec<String> = b["cards"].as_array().into_iter().flatten().map(|c| format!("{} {:+.0}", c["name"].as_str().unwrap_or(""), c["share"].as_f64().unwrap_or(0.0) * 100.0)).collect();
+                    println!("      utilité : {}", c.join(" | "));
+                    for p in b["pairs"].as_array().into_iter().flatten().chain(b["trios"].as_array().into_iter().flatten()) {
+                        println!("      {} : {:+.1}", p["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap_or("")).collect::<Vec<_>>().join(" + "), p["value"].as_f64().unwrap_or(0.0) * 100.0);
+                    }
+                }
                 let odds_ts = eng.payload().advice.iter().find(|a| a.key == "odds").map_or(0, |a| a.ts);
                 if odds_ts != last_odds_ts {
                     last_odds_ts = odds_ts;

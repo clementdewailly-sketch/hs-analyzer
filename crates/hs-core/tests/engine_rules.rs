@@ -617,3 +617,15 @@ fn vindictive_preacher_feeds_the_sleeping_deity() {
     c.resolve_deaths();
     assert_eq!(c.sides[0].deity.as_ref().map(|d| (d.atk, d.hp)), Some((6, 6)));
 }
+
+#[test]
+fn brukan_water_shields_and_taunts_the_rightmost() {
+    let fx = Effects::new();
+    let mut rng = SmallRng::seed_from_u64(1);
+    let me = hero_side(vec![m(1, 1), m(1, 1)], "BG22_HERO_001p_t3", 5);
+    let mut c = Combat::new(&me, &side(vec![m(0, 30)], 1), &fx, &mut rng, 0);
+    hs_core::sim::effects::hero_start_of_combat(&mut c, 0);
+    let last = c.boards[0].last().unwrap();
+    assert!(last.divine_shield && last.taunt);
+    assert!(!c.boards[0][0].taunt);
+}

@@ -758,6 +758,13 @@ impl BgTracker {
             discover: self.discover.clone(),
             duo: g.game_type.contains("DUO"),
             deity: Self::deity(&db, g, g.local_pid.unwrap_or(0)),
+            alt_tavern_in: g.game_entity().and_then(|e| {
+                let left = e.int("BACON_TOTAL_TIMEWARPS_FOR_GAME") - e.int("BACON_TIMES_VISITED_ALT_TAVERN");
+                // Le compteur avance d'un tour de jeu à chaque recrutement et chaque combat
+                let n = e.int("BACON_TURNS_UNTIL_ALT_TAVERN");
+                (e.flag("BACON_ALT_TAVERN_SYSTEM_ACTIVE") && left > 0 && (n > 0 || e.flag("BACON_ALT_TAVERN_IN_PROGRESS"))).then_some((n + 1) / 2)
+            }),
+            alt_tavern: g.game_entity().is_some_and(|e| e.flag("BACON_ALT_TAVERN_IN_PROGRESS")),
             teammate: lp.map(|p| p.int("BACON_DUO_TEAMMATE_PLAYER_ID")).filter(|id| *id > 0),
             next_opponent_mate: lp.map(|p| p.int("NEXT_OPPONENT_TEAMMATE_PLAYER_ID")).filter(|id| *id > 0),
             bartender: {
@@ -900,6 +907,9 @@ impl Listener for BgTracker {
             if self.discover.as_ref().is_some_and(|d| d.id == c.id && d.options == c.options) {
                 return;
             }
+            // Taverne distordue : chaque carte coûte 1 ou 2 Chronum, ceux du joueur sont ses « ressources »
+            let alt = c.source == "BG34_BlackMarket";
+            let ents: Vec<Option<&Entity>> = c.entities.iter().map(|id| g.get(*id)).collect();
             let d = Discover {
                 id: c.id,
                 turn: self.turn,
@@ -908,6 +918,10 @@ impl Listener for BgTracker {
                 names: c.options.iter().map(|id| db.name(id)).collect(),
                 options: c.options.clone(),
                 chosen: None,
+                costs: if alt { ents.iter().map(|e| e.map_or(1, |e| e.int("BACON_OVERRIDE_BG_COST"))).collect() } else { Vec::new() },
+                budget: alt.then(|| g.local_player().map_or(2, |p| p.int("RESOURCES") - p.int("RESOURCES_USED"))),
+                minions: ents.iter().map(|e| e.filter(|e| e.cardtype() == "MINION").map(|e| self.minion_view(&db, e))).collect(),
+                texts: c.options.iter().map(|id| db.get(id).map_or(String::new(), |k| k.text.replace("<b>", "").replace("</b>", "").replace('\n', " "))).collect(),
             };
             drop(db);
             self.events.push(BgEvent::DiscoverOffered(d.clone()));

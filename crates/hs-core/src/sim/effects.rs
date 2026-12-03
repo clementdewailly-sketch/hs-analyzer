@@ -10,6 +10,7 @@
 //! sinon des valeurs par défaut des données du jeu (`defaults.rs`). Les versions dorées sont
 //! codées d'après leur propre texte (souvent « deux fois plus de jetons », pas « jetons dorés »).
 
+use rand::seq::SliceRandom;
 use std::collections::HashMap;
 
 use super::defaults;
@@ -125,6 +126,9 @@ pub enum Fx {
     TimewarpedNzothSpawn,
     TimewarpedBassgill,
     TimewarpedNightmare,
+    TimewarpedGhoul,
+    TimewarpedCrawler,
+    TimewarpedReplicator,
     HammerAce,
     DefenseMechanism,
     PrototypeDesigner,
@@ -159,6 +163,9 @@ const TABLE: &[(&str, Fx)] = &[
     ("BG37_Giant_531", TimewarpedNzothSpawn),
     ("BG34_Giant_071", TimewarpedBassgill),
     ("BG37_Giant_822", TimewarpedNightmare),
+    ("BG34_Giant_331", TimewarpedGhoul),
+    ("BG34_Giant_081", TimewarpedCrawler),
+    ("BG37_515", TimewarpedReplicator),
     ("BG37_019", HammerAce),
     ("BG37_182", DefenseMechanism),
     ("BG37_018", PrototypeDesigner),
@@ -354,6 +361,13 @@ const TABLE: &[(&str, Fx)] = &[
 /// simples mots-clés déjà gérés par le moteur).
 const NO_COMBAT_EFFECT: &[&str] = &[
     // Chronodistordus sans effet sur le combat en cours (or, gemmes et récompenses pour plus tard, taverne)
+    "BG37_Giant_230", // Évadée : coffres
+    "BG37_Giant_400", // Monture : sort en main
+    "BG34_Giant_207", // Murcule : bonus pour la main
+    "BG34_Giant_314", // Poète : garde les bonus pour plus tard
+    "BG34_Giant_644", // Fendeur : gemmes de sang des prochains tours
+    "BG34_Giant_201", // Sanglier : Bête dorée en main
+    "TB_BaconShop_HERO_45_Buddy", // Malfrat loyal : copie en main
     "BG34_Giant_082",
     "BG34_Giant_602",
     "BG34_Giant_596",
@@ -550,6 +564,18 @@ impl Effects {
             .iter()
             .filter(|(id, c)| c.flags & F_POOL != 0 && c.flags & F_DUO == 0 && !id.starts_with("BGDUO") && !self.golden_to_base.contains_key(*id))
             .map(|(id, c)| (id.as_str(), c))
+    }
+
+    /// Serviteurs chronodistordus (taverne distordue) d'un niveau : 3 pour la mineure, 5 pour la majeure.
+    pub fn timewarped(&self, tier: i32) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .cards
+            .iter()
+            .filter(|(id, c)| (id.contains("_Giant_") || id.contains("PreMadeChamp")) && c.tier == tier && c.atk + c.hp > 0 && !self.golden_to_base.contains_key(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        v.sort();
+        v
     }
 
     pub fn has_cleave(&self, id: &str) -> bool {
@@ -1211,6 +1237,11 @@ pub fn deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool 
         c.summon(side, x, pos);
         given = true;
     }
+    // Invocation de terre (Bru'kan) : un Élémentaire 1/1
+    for _ in m.stash.iter().filter(|s| &*s.card_id == "BG22_HERO_001p_t1et") {
+        summon_n(c, side, pos, "BG22_HERO_001p_t1et", 1, 1, 1);
+        given = true;
+    }
     own_deathrattle(c, side, m, pos) || given
 }
 
@@ -1226,6 +1257,28 @@ fn own_deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool 
         }
         // Basse-branchie chronodistordu : le serviteur de la main aux PV les plus élevés arrive
         // avec Bouclier divin (la main adverse est inconnue)
+        // Goule chronodistordue : déclenche le râle d'un voisin (pas d'une autre goule)
+        TimewarpedGhoul => {
+            for _ in 0..g {
+                let near: Vec<(usize, Minion)> = [pos.checked_sub(1), Some(pos)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| c.boards[side].get(i).map(|x| (i, x.clone())))
+                    .filter(|(_, x)| x.alive() && x.has_dr && x.fx != TimewarpedGhoul)
+                    .collect();
+                let Some((i, n)) = near.choose(c.rng).cloned() else { break };
+                own_deathrattle(c, side, &n, i + 1);
+            }
+        }
+        // Réplicateur chronodistordu : défausse les 2 cartes les plus à droite de la main
+        TimewarpedReplicator => {
+            let h = &mut c.sides[side].hand;
+            if h.len() >= 2 {
+                h.truncate(h.len() - 2);
+                let x = c.fx.make(&m.card_id);
+                c.summon(side, x, pos);
+            }
+        }
         TimewarpedBassgill => {
             for k in 0..g as usize {
                 let best = c.sides[side].hand.iter().enumerate().max_by_key(|(_, h)| h.hp).map(|(i, _)| i);
@@ -1525,6 +1578,17 @@ pub fn on_summon(c: &mut Combat, side: usize, s: u32) {
     }
 }
 
+/// Un serviteur a subi des dégâts (Bouclier divin non compris).
+pub fn on_damage_taken(c: &mut Combat, side: usize, uid: u32) {
+    let Some(m) = c.get(side, uid).cloned() else { return };
+    // Grouillant chronodistordu : +1 ATQ aux Morts-vivants pour la partie
+    if m.fx == TimewarpedCrawler {
+        let a = m.g();
+        c.sides[side].undead_atk += a;
+        buff_all(c, side, |x| x.is_race("UNDEAD"), a, 0);
+    }
+}
+
 pub fn on_damage_dealt(c: &mut Combat, side: usize, src: u32, _amount: i32) {
     let is_demon = c.get(side, src).is_some_and(|x| x.is_race("DEMON"));
     if !is_demon {
@@ -1581,6 +1645,11 @@ pub enum HeroFx {
     Tentacular,
     Broodmother,
     EmbraceYourRage,
+    /// Bru'kan : l'élément du tour
+    Earth,
+    Fire,
+    Water,
+    Lightning,
 }
 
 /// Pouvoirs héroïques dont l'effet agit pendant le combat. Ceux qui ne sont pas listés n'agissent
@@ -1600,6 +1669,10 @@ pub fn hero_fx(id: &str) -> HeroFx {
         "BG23_HERO_201p" => Tentacular,
         "BG22_HERO_305p" => Broodmother,
         "TB_BaconShop_HP_103" => EmbraceYourRage,
+        "BG22_HERO_001p_t1" => Earth,
+        "BG22_HERO_001p_t2" => Fire,
+        "BG22_HERO_001p_t3" => Water,
+        "BG22_HERO_001p_t4" => Lightning,
         _ if HERO_POWERS_NOT_SIMULATED.contains(&id) => Unknown,
         _ => Neutral,
     }
@@ -1661,6 +1734,35 @@ pub fn hero_start_of_combat(c: &mut Combat, first: usize) {
                         m.has_dr = true;
                         m.stash.push(Minion::new("BG20_HERO_282p_marker", 0, 0));
                     }
+                }
+            }
+            HeroFx::Earth => {
+                let mut b = c.alive(side);
+                b.shuffle(c.rng);
+                for u in b.into_iter().take(4) {
+                    if let Some(x) = c.get_mut(side, u) {
+                        x.has_dr = true;
+                        x.stash.push(Minion::new("BG22_HERO_001p_t1et", 0, 0));
+                    }
+                }
+            }
+            HeroFx::Fire => {
+                if let Some(x) = c.boards[side].first_mut() {
+                    x.atk *= 2;
+                }
+            }
+            HeroFx::Water => {
+                if let Some(x) = c.boards[side].last_mut() {
+                    x.taunt = true;
+                    x.divine_shield = true;
+                    on_shield_changed(x);
+                }
+            }
+            HeroFx::Lightning => {
+                let mut b = c.alive(1 - side);
+                b.shuffle(c.rng);
+                for u in b.into_iter().take(5) {
+                    c.damage(None, 1 - side, u, 1);
                 }
             }
             HeroFx::EmbraceYourRage => {

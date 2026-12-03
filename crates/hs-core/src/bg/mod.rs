@@ -15,6 +15,7 @@ pub mod cardtext;
 pub mod pool;
 pub mod prior;
 pub mod projection;
+pub mod synergy;
 pub mod tavernfx;
 pub mod tracker;
 pub mod view;

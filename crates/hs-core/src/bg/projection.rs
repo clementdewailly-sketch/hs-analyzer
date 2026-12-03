@@ -44,19 +44,28 @@ pub struct Params {
     /// Par triple d'avance
     pub triple: f64,
     pub bias: f64,
+    /// Par combat de série en cours (victoires +, défaites −), bornée à ±5
+    #[serde(default)]
+    pub streak: f64,
     /// Écart type de ce qu'on ne peut pas savoir, et position des trois scénarios (en écarts types)
     pub sigma: f64,
     pub z: [f64; 3],
 }
 
+/// Recalage du 03/12/2026 sur 10 journaux (43 combats contre un adversaire revu, `proj_check`) :
+/// le spécialiste des adversaires trouvait le board vu trop pesant (−0,77) et la série oubliée
+/// (+0,09). Board vu 0,77 → 0,15 et série 0,09 : Brier 0,200 → 0,183.
+const STREAK: f64 = 0.09;
+
 pub const PARAMS: Params = Params {
     curve: [-0.0128, 0.6820, 0.3695],
-    seen: 0.77,
+    seen: 0.15,
     persist: 0.9,
     hp: 0.0091,
     tier: -0.105,
     triple: 0.067,
     bias: 0.037,
+    streak: STREAK,
     sigma: 0.6,
     z: [-1.2, 0.0, 1.2],
 };
@@ -79,6 +88,7 @@ impl Params {
             + self.hp * now.hp_rel
             + self.tier * now.tier_rel
             + self.triple * now.trip_rel
+            + self.streak * now.streak.clamp(-5, 5) as f64
     }
 }
 
@@ -211,6 +221,8 @@ pub struct Now {
     pub hp_rel: f64,
     pub tier_rel: f64,
     pub trip_rel: f64,
+    /// Série en cours (victoires +, défaites −)
+    pub streak: i64,
 }
 
 impl Now {
@@ -236,6 +248,7 @@ impl Now {
             hp_rel: hp - mean(|x| x.hp as f64, hp),
             tier_rel: tier - mean(|x| x.tier as f64, tier),
             trip_rel: trip - mean(|x| x.triples as f64, trip),
+            streak: h.streak as i64,
         }
     }
 }
