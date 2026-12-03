@@ -116,7 +116,7 @@ fn opponents(st: &BgState, ctx: &Ctx, pool: &Pool) -> (Vec<Opponent>, Vec<serde_
     for hero in st.leaderboard.iter().filter(|h| Some(h.player_id) != me && Some(h.player_id) != mate && !h.dead && h.hp > 0) {
         let is_next = next == Some(hero.player_id) || (next.is_some() && st.next_opponent_mate == Some(hero.player_id));
         let kb = known.get(&hero.player_id).filter(|kb| !kb.board.is_empty());
-        let now = projection::Now { turn: st.turn, tier: hero.tier, triples: hero.triples, streak: hero.streak };
+        let now = projection::Now::of(st.turn, hero, &st.leaderboard);
         let scenarios = kb.map(|kb| projection::project(kb, &now, &odds, pool, ctx.fx, st.turn as u64 * 131 + hero.player_id as u64)).unwrap_or_default();
         let races: Vec<&str> = kb.map_or(Vec::new(), |kb| main_races(&kb.board));
         intel.push(json!({

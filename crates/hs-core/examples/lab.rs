@@ -25,6 +25,10 @@ fn setup(cards: &str) -> (Effects, Pool) {
         fx.load_texts(cdb.cards.values().map(|c| (c.id.as_str(), c.text.as_str())));
     }
     let pool = Pool::from_effects(&fx);
+    // Le conseiller du joueur guidé lit les mêmes textes que le labo (effets de taverne, synergies)
+    if std::env::var("LAB_TEXT").is_ok() {
+        hs_core::bg::cardtext::load(&cdb, &fx);
+    }
     let _ = CARDS.set(cdb);
     (fx, pool)
 }
@@ -278,7 +282,7 @@ fn eval_projections(recs: &[Record], train: &Growth, fx: &Effects, pool: &Pool, 
                     continue;
                 }
                 let kb = KnownBoard { turn: a.round as i64, board: view(a), hero_power: None, gem_bonus: (0, 0), tier: a.tier as i64, triples: a.triples as i64, deity: None };
-                let now = Now { turn: b.round as i64, tier: b.tier as i64, triples: b.triples as i64, streak: b.streak };
+                let now = Now::plain(b.round as i64, b.tier as i64, b.triples as i64);
                 let sc = projection::project_with(train, pr, &kb, &now, &odds, pool, fx, (a.game << 8) ^ a.pid as u64);
                 if sc.len() != 3 {
                     continue;
@@ -336,35 +340,8 @@ fn run_lab(a: &[String]) {
     for (k, ins, e, n) in per_k.iter().filter(|x| x.3 > 0) {
         println!("  vu il y a {k} tour(s) : {n} cas, fourchette {:.0} %, écart x{:.2}", 100.0 * ins / *n as f64, (e / *n as f64).exp());
     }
-    // Recherche des meilleurs réglages
-    println!("\nRéglages testés (persistance, série, triple) :");
-    let mut best = (f64::MAX, base);
-    for persist in [0.6, 0.7, 0.8, 0.9, 1.0] {
-        for streak in [0.0, 0.03, 0.06] {
-            for triple in [0.0, 0.06, 0.12] {
-                let pr = Params { persist, streak, triple, ..base };
-                let (cov, err, _) = eval_projections(&test, &gr, &fx, &pool, &pr, 1..=5);
-                if err < best.0 {
-                    best = (err, pr);
-                }
-                if triple == 0.06 && streak == 0.03 {
-                    println!("  {persist:.1} / {streak:.2} / {triple:.2} : écart x{err:.3}, fourchette {:.0} %", 100.0 * cov);
-                }
-            }
-        }
-    }
-    let mut pr = best.1;
-    // Quantiles des scénarios : viser une fourchette qui contient le réel une fois sur deux
-    for (lo, hi) in [(0.1, 0.9), (0.15, 0.85), (0.2, 0.8), (0.25, 0.75)] {
-        let p = Params { q: [lo, 0.5, hi], ..pr };
-        let (cov, err, _) = eval_projections(&test, &gr, &fx, &pool, &p, 1..=5);
-        println!("  quantiles {lo}–{hi} : fourchette {:.0} %, écart x{err:.3}", 100.0 * cov);
-        if (cov - 0.5).abs() < 0.08 {
-            pr.q = p.q;
-        }
-    }
-    println!("\nMeilleurs réglages : {}", serde_json::to_string(&pr).unwrap());
-    std::fs::write(format!("{dir}/params.json"), serde_json::to_string_pretty(&pr).unwrap()).unwrap();
+    // Les réglages des projections se calent sur les vraies parties (examples/lobby_data.rs) :
+    // les boards du labo grossissent plus vite que les vrais.
 }
 
 /// Place du joueur 0 avec et sans le conseiller, sur les mêmes parties.

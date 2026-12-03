@@ -310,7 +310,7 @@ impl CombatSim {
         }
         let pool = self.pool.clone().unwrap_or_default();
         let odds = Odds::new(&pool, ctx.tracker.lobby_races(), &Default::default());
-        let now = projection::Now { turn: st.turn, tier: next.tier, triples: next.triples, streak: next.streak };
+        let now = projection::Now::of(st.turn, next, &st.leaderboard);
         let sc = projection::project(known, &now, &odds, &pool, ctx.fx, st.turn as u64 * 131 + next.player_id as u64);
         let mut main = None;
         let mut scenarios = Vec::new();

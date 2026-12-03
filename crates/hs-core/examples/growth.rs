@@ -58,7 +58,7 @@ fn main() {
                 if s.opp_board.is_empty() || prev.board.is_empty() {
                     continue;
                 }
-                let now = Now { turn: s.turn, tier: opp.tier, triples: opp.triples, streak: opp.streak };
+                let now = Now::of(s.turn, opp, &s.lobby);
                 let odds = Odds::new(&pool, t.lobby_races(), &Default::default());
                 let sc = projection::project(prev, &now, &odds, &pool, &fx, s.turn as u64);
                 let real: i32 = s.opp_board.iter().map(|m| m.atk + m.hp).sum();

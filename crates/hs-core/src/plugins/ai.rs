@@ -40,7 +40,7 @@ impl Ai {
         let mut brain = self.brain.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(prev), Some(opp)) = (snap.opp_prev.as_ref(), snap.opponent.as_ref()) {
             if !snap.opp_board.is_empty() && !prev.board.is_empty() && snap.turn > prev.turn {
-                let now = projection::Now { turn: snap.turn, tier: opp.tier, triples: opp.triples, streak: opp.streak };
+                let now = projection::Now::of(snap.turn, opp, &snap.lobby);
                 let odds = Odds::new(&pool, ctx.tracker.lobby_races(), &Default::default());
                 let sc = projection::project(prev, &now, &odds, &pool, ctx.fx, snap.turn as u64);
                 if sc.len() == 3 {
@@ -49,6 +49,7 @@ impl Ai {
                     let old: i32 = prev.board.iter().map(|m| m.atk + m.hp + 2 * age).sum();
                     brain.observe_projection(snap.turn, &opp.name, real, [sc[0].stats(), sc[1].stats(), sc[2].stats()], old);
                 }
+                brain.observe_resid(prev, &now, &snap.opp_board);
             }
         }
         brain.observe_board(snap.turn, &snap.opp_board);
@@ -210,6 +211,7 @@ impl Plugin for Ai {
                         (d.data["followed"].as_u64().unwrap_or(0) as u32, d.data["total"].as_u64().unwrap_or(0) as u32)
                     }),
                     forecast: ctx.get("lab", "forecast").and_then(|f| f.data["place"].as_f64()),
+                    stale: false,
                 };
                 self.brain.lock().unwrap_or_else(|e| e.into_inner()).observe_game(g);
                 self.save();

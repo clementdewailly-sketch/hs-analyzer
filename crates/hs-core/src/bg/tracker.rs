@@ -66,8 +66,15 @@ pub struct BgTracker {
     last_boards: HashMap<i64, KnownBoard>,
     /// PLAYER_ID -> série en cours (> 0 sans défaite, < 0 défaites)
     streaks: HashMap<i64, i32>,
+    /// Combats perdus par joueur (ses PV ont baissé)
+    losses: HashMap<i64, i32>,
     history: Vec<CombatOutcome>,
     place: Option<i64>,
+    /// PLAYER_ID -> dernière place du classement annoncée (les copies de héros gardent une
+    /// place périmée : seule la dernière mise à jour fait foi)
+    places: HashMap<i64, i64>,
+    /// Partie finie pour moi : la place définitive arrive juste avant STATE=COMPLETE
+    end_pending: bool,
     board_dirty: bool,
     state_dirty: bool,
     tavern_dirty: bool,
@@ -96,8 +103,11 @@ impl BgTracker {
             combat: None,
             last_boards: HashMap::new(),
             streaks: HashMap::new(),
+            losses: HashMap::new(),
             history: Vec::new(),
             place: None,
+            places: HashMap::new(),
+            end_pending: false,
             board_dirty: false,
             state_dirty: false,
             tavern_dirty: false,
@@ -129,8 +139,11 @@ impl BgTracker {
             if e.cardtype() != "HERO" || pid == 0 || e.int("PLAYER_LEADERBOARD_PLACE") == 0 || e.flag("BACON_COMBAT_PHASE_HERO") {
                 continue;
             }
+            // Mon héros reste en jeu (ou au cimetière) ; ses copies de combat, mises de côté,
+            // gardent des PV et une place périmés.
+            let rank = |x: &Entity| (pid == g.local_pid.unwrap_or(-1) && matches!(x.zone(), "PLAY" | "GRAVEYARD"), x.id);
             match out.get(&pid) {
-                Some(prev) if prev.id > e.id => {}
+                Some(prev) if rank(prev) > rank(e) => {}
                 _ => {
                     out.insert(pid, e);
                 }
@@ -335,11 +348,12 @@ impl BgTracker {
             hp: hero_hp(h).max(0),
             armor: h.int("ARMOR"),
             tier: h.int("PLAYER_TECH_LEVEL"),
-            place: h.int("PLAYER_LEADERBOARD_PLACE"),
+            place: self.places.get(&h.int("PLAYER_ID")).copied().unwrap_or_else(|| h.int("PLAYER_LEADERBOARD_PLACE")),
             dead: hero_hp(h) <= 0,
             art: db.art(&h.card_id),
             triples: h.int("PLAYER_TRIPLES"),
             streak: self.streaks.get(&h.int("PLAYER_ID")).copied().unwrap_or(0),
+            losses: self.losses.get(&h.int("PLAYER_ID")).copied().unwrap_or(0),
         }
     }
 
@@ -426,7 +440,7 @@ impl BgTracker {
                     hero: h.card_id.clone(),
                     hp: hero_hp(h).max(0),
                     tier: h.int("PLAYER_TECH_LEVEL"),
-                    place: h.int("PLAYER_LEADERBOARD_PLACE"),
+                    place: self.places.get(&h.int("PLAYER_ID")).copied().unwrap_or_else(|| h.int("PLAYER_LEADERBOARD_PLACE")),
                 })
                 .collect();
             lobby.sort_by_key(|e| e.place);
@@ -486,6 +500,17 @@ impl BgTracker {
             }
         }
         let deities = [Self::deity(&db, g, g.local_pid.unwrap_or(0)), Self::deity(&db, g, dummy)];
+        let lobby = lb
+            .values()
+            .map(|h| {
+                let mut v = self.hero_view(&db, h);
+                if let Some(hp) = hp_before.get(&v.player_id) {
+                    v.hp = *hp;
+                    v.dead = *hp <= 0;
+                }
+                v
+            })
+            .collect();
         drop(db);
         let snap = CombatSnapshot {
             turn,
@@ -501,6 +526,7 @@ impl BgTracker {
             duo,
             deities,
             opp_prev: self.last_boards.get(&opp_id).cloned(),
+            lobby,
         };
         self.note_races(&snap.opp_board);
         let seen = |pid: i64| lb.get(&pid).map_or((0, 0), |h| (h.int("PLAYER_TECH_LEVEL"), h.int("PLAYER_TRIPLES")));
@@ -627,12 +653,15 @@ impl BgTracker {
             (Some(b), Some(n)) => b - n,
             _ => 0,
         };
+        // Le serveur dit si j'ai gagné : contre un fantôme (joueur éliminé), la victoire ne retire
+        // de PV à personne et passait pour une égalité.
+        let won = g.local_player().is_some_and(|p| p.int("BACON_WON_LAST_COMBAT") == 1);
         let (result, damage) = match forced {
             // Défaite fatale : les PV restants (le journal ne les a pas encore retirés)
             Some(Outcome::Loss) => (Outcome::Loss, lost.max(c.hp_before.get(&my_pid).copied().unwrap_or(0))),
             Some(Outcome::Win) => (Outcome::Win, dealt.max(0)),
             _ if lost > 0 => (Outcome::Loss, lost),
-            _ if dealt > 0 => (Outcome::Win, dealt),
+            _ if dealt > 0 || won => (Outcome::Win, dealt.max(0)),
             _ => (Outcome::Tie, 0),
         };
         // Séries de tout le lobby : un joueur qui a perdu des PV a perdu son combat.
@@ -641,6 +670,9 @@ impl BgTracker {
             let s = self.streaks.entry(*pid).or_insert(0);
             let lost = if *pid == my_pid { matches!(result, Outcome::Loss) } else { now < *before };
             *s = if lost { (*s).min(0) - 1 } else { (*s).max(0) + 1 };
+            if lost {
+                *self.losses.entry(*pid).or_insert(0) += 1;
+            }
         }
         let o = CombatOutcome { turn: c.turn, result, damage, opponent_id: c.opponent_id };
         self.history.push(o.clone());
@@ -907,6 +939,11 @@ impl Listener for BgTracker {
                 if let Val::Int(t) = new {
                     self.on_turn(g, *t);
                 }
+            } else if tag == "STATE" && self.end_pending && matches!(new, Val::Str(s) if s == "COMPLETE") {
+                self.end_pending = false;
+                self.place = g.local_pid.and_then(|p| self.places.get(&p).copied()).or(self.place);
+                self.events.push(BgEvent::GameEnd { place: self.place });
+                self.state_dirty = true;
             }
             return;
         }
@@ -932,9 +969,10 @@ impl Listener for BgTracker {
                             let forced = if matches!(new, Val::Str(s) if s == "WON") { Outcome::Win } else { Outcome::Loss };
                             self.finish_combat_with(g, Some(forced));
                         }
-                        self.place = self.my_hero(g).map(|h| h.int("PLAYER_LEADERBOARD_PLACE"));
+                        // Place provisoire : la définitive arrive juste avant la fin (STATE=COMPLETE)
+                        self.place = g.local_pid.and_then(|p| self.places.get(&p).copied());
                         self.phase = "over";
-                        self.events.push(BgEvent::GameEnd { place: self.place });
+                        self.end_pending = true;
                     }
                     _ => {}
                 }
@@ -969,7 +1007,14 @@ impl Listener for BgTracker {
                     self.state_dirty = true;
                 }
             }
-            "HERO" if HERO_TAGS.contains(&tag) => self.state_dirty = true,
+            "HERO" if HERO_TAGS.contains(&tag) => {
+                if let (true, Val::Int(p), pid @ 1..) = (tag == "PLAYER_LEADERBOARD_PLACE", new, e.int("PLAYER_ID")) {
+                    if *p > 0 {
+                        self.places.insert(pid, *p);
+                    }
+                }
+                self.state_dirty = true;
+            }
             _ => {}
         }
     }

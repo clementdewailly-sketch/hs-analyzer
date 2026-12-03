@@ -86,6 +86,9 @@ pub struct PlanEval {
     pub triples: u32,
     pub upgrade: bool,
     pub runs: u32,
+    /// Synergies du board obtenu : « carte (serviteurs liés) »
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub synergies: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -158,8 +161,10 @@ struct Unit {
     golden: bool,
     worth: f64,
     from: Origin,
-    /// Types cités par le texte de la carte
+    /// Ce que la carte récompense : types cités (bits bas) et mécaniques citées (`cardtext::KW_*`)
     refs: u16,
+    /// Ses mécaniques (Râle d'agonie, Cri de guerre, Bouclier divin, fin de tour)
+    kw: u16,
 }
 
 struct Plan {
@@ -180,7 +185,10 @@ fn worth(v: &MinionView, golden: bool) -> f64 {
 }
 
 fn unit(v: &MinionView, from: Origin, pool: &Pool, fx: &Effects) -> Unit {
+    use crate::bg::cardtext::{links, KW_DEATHRATTLE, KW_SHIELD};
     let golden = v.golden || pool.is_golden(&v.card_id);
+    let (refs, kw) = links(&v.card_id);
+    let kw = kw | if v.divine_shield { KW_SHIELD } else { 0 } | if v.special.contains(&"DEATHRATTLE") { KW_DEATHRATTLE } else { 0 };
     Unit {
         m: v.to_sim(fx),
         name: v.name.clone(),
@@ -189,7 +197,8 @@ fn unit(v: &MinionView, from: Origin, pool: &Pool, fx: &Effects) -> Unit {
         golden,
         worth: worth(v, golden),
         from,
-        refs: v.refs,
+        refs: v.refs | refs,
+        kw,
     }
 }
 
@@ -218,8 +227,8 @@ fn merge_triples(units: &mut Vec<Unit>, pool: &Pool, fx: &Effects) -> u32 {
         m.atk += copies.iter().map(|c| (c.m.atk - printed.0).max(0)).sum::<i32>();
         m.hp += copies.iter().map(|c| (c.m.hp - printed.1).max(0)).sum::<i32>();
         let worth = (m.atk + m.hp) as f64 + 2.0 * m.tier as f64 + 8.0;
-        let refs = copies[0].refs;
-        units.push(Unit { m, name: format!("{} (doré)", copies[0].name), card_id: gid, base, golden: true, worth, from: Origin::Triple, refs });
+        let (refs, kw) = (copies[0].refs, copies[0].kw);
+        units.push(Unit { m, name: format!("{} (doré)", copies[0].name), card_id: gid, base, golden: true, worth, from: Origin::Triple, refs, kw });
         made += 1;
     }
 }
@@ -373,6 +382,7 @@ fn evaluate(c: &Ctx, p: &Plan, runs: u32) -> PlanEval {
         triples: p.triples,
         upgrade: p.upgrade,
         runs: runs * c.opps.len() as u32,
+        synergies: synergy_links(&p.board).iter().map(|(i, n)| format!("{} ({n})", p.board[*i].name)).collect(),
     }
 }
 
@@ -424,7 +434,6 @@ fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     }
     v += p.triples as f64 * (4.0 + inp.tier as f64);
     v += p.new_pairs as f64 * 0.8;
-    v += synergy(&p.board);
     v += tavern_effects(&p.board);
     // Des stats gardées servent aussi aux combats suivants.
     v += p.board.iter().map(|u| (u.m.atk + u.m.hp) as f64).sum::<f64>() * 0.05;
@@ -464,19 +473,29 @@ fn tavern_effects(board: &[Unit]) -> f64 {
         .sum()
 }
 
-/// Synergies du board : chaque carte qui cite un type (« vos Murlocs », gemmes de sang…)
-/// vaut plus quand d'autres serviteurs de ce type l'accompagnent.
-fn synergy(board: &[Unit]) -> f64 {
+/// Synergies du board, pour expliquer le plan : chaque carte qui cite un type (« vos Murlocs »,
+/// gemmes de sang…) ou une mécanique (« vos Râles d'agonie », « perd son Bouclier divin »…) et le
+/// nombre de serviteurs qui en profitent. Elles ne s'ajoutent pas au score : le combat simulé et les
+/// effets de taverne les comptent déjà (au labo, une prime de 0,6 PV par lien faisait finir le
+/// joueur guidé 3,81e au lieu de 3,65e, et 4,10e à 1,5 PV).
+fn synergy_links(board: &[Unit]) -> Vec<(usize, usize)> {
+    use crate::bg::cardtext::KW_ALL;
     const ALL: u16 = 1 << 11;
     board
         .iter()
         .enumerate()
         .filter(|(_, u)| u.refs != 0)
         .map(|(i, u)| {
-            let links = board.iter().enumerate().filter(|(j, v)| *j != i && (v.m.races & u.refs != 0 || v.m.races & ALL != 0)).count();
-            0.6 * links.min(4) as f64
+            let races = u.refs & !KW_ALL;
+            let links = board
+                .iter()
+                .enumerate()
+                .filter(|(j, v)| *j != i && (v.m.races & races != 0 || (races != 0 && v.m.races & ALL != 0) || v.kw & u.refs & KW_ALL != 0))
+                .count();
+            (i, links)
         })
-        .sum()
+        .filter(|(_, n)| *n > 0)
+        .collect()
 }
 
 /// Boards plausibles quand on ne connaît encore personne (début de partie).

@@ -103,6 +103,8 @@ pub struct HeroView {
     pub triples: i64,
     /// Série en cours : > 0 combats sans défaite, < 0 défaites d'affilée
     pub streak: i32,
+    /// Combats perdus depuis le début de la partie
+    pub losses: i32,
 }
 
 /// Pouvoir héroïque ou bibelot.
@@ -137,6 +139,9 @@ pub struct CombatSnapshot {
     /// Board de l'adversaire vu la fois précédente (pour mesurer sa progression)
     #[serde(skip)]
     pub opp_prev: Option<KnownBoard>,
+    /// Le lobby au début du combat (pour situer l'adversaire)
+    #[serde(skip)]
+    pub lobby: Vec<HeroView>,
 }
 
 /// Une bande de Duo : le joueur, son héros, son board.

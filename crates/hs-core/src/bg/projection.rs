@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bg::pool::{Odds, Pool};
 use crate::bg::prior::{PRIOR as PRIOR_TABLE, PRIOR_QS};
-use crate::bg::view::KnownBoard;
+use crate::bg::view::{HeroView, KnownBoard};
 use crate::sim::{Effects, Minion};
 
 const MAX_BOARD: usize = 7;
@@ -25,22 +25,62 @@ const MAX_BOARD: usize = 7;
 const PRIOR: f64 = 15.0;
 /// Observations gardées par tour
 const KEEP: usize = 300;
-/// Réglages des projections (calés au labo, vérifiés sur les vraies parties).
+/// Réglages des projections, calés sur les vraies parties (`examples/lobby_data.rs`).
+///
+/// Le total des stats d'un board suit une courbe par tour ; un joueur s'en écarte selon ce qu'on a vu
+/// de lui (qui s'estompe) et ce que dit le classement : PV, niveau de taverne et triples comparés
+/// au reste du lobby. Tout se compte en logarithme (un écart de 0,1 ≈ 10 % de stats en plus).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Params {
-    /// Part de l'avance (ou du retard) d'un joueur qu'il garde d'un tour sur l'autre
+    /// Courbe des stats totales : log S = a·t² + b·t + c (tour plafonné à 16)
+    pub curve: [f64; 3],
+    /// Part de l'écart vu qu'il garde (multipliée par `persist` à chaque tour écoulé)
+    pub seen: f64,
     pub persist: f64,
-    /// Effet d'un combat de plus dans la série (sans défaite ou de défaites)
-    pub streak: f64,
-    /// Effet d'un triple réalisé depuis
+    /// Par PV d'avance sur la moyenne du lobby
+    pub hp: f64,
+    /// Par niveau de taverne d'avance (l'or est parti dans la taverne plutôt que le board)
+    pub tier: f64,
+    /// Par triple d'avance
     pub triple: f64,
-    /// Quantiles des boards typiques pour les scénarios peu avancé / normal / très avancé
-    pub q: [f64; 3],
+    pub bias: f64,
+    /// Écart type de ce qu'on ne peut pas savoir, et position des trois scénarios (en écarts types)
+    pub sigma: f64,
+    pub z: [f64; 3],
 }
 
-/// Calés au labo (persistance 0,9 et série 0,03 donnent l'écart le plus faible ; un triple se voit
-/// déjà dans les stats du board, l'ajouter en plus n'améliore rien).
-pub const PARAMS: Params = Params { persist: 0.9, streak: 0.03, triple: 0.0, q: [0.15, 0.5, 0.9] };
+pub const PARAMS: Params = Params {
+    curve: [-0.0128, 0.6820, 0.3695],
+    seen: 0.77,
+    persist: 0.9,
+    hp: 0.0091,
+    tier: -0.105,
+    triple: 0.067,
+    bias: 0.037,
+    sigma: 0.6,
+    z: [-1.2, 0.0, 1.2],
+};
+
+impl Params {
+    /// log des stats totales d'un board typique à ce tour
+    pub fn typical(&self, turn: i64) -> f64 {
+        let t = turn.clamp(1, 16) as f64;
+        self.curve[0] * t * t + self.curve[1] * t + self.curve[2]
+    }
+
+    /// log des stats totales attendues pour ce joueur maintenant
+    pub fn expected(&self, kb: &KnownBoard, now: &Now) -> f64 {
+        let seen: i32 = kb.board.iter().map(|m| m.atk + m.hp).sum();
+        let age = (now.turn - kb.turn).max(0) as i32;
+        let edge = if seen > 0 { (seen as f64).ln() - self.typical(kb.turn) } else { 0.0 };
+        self.typical(now.turn)
+            + self.bias
+            + self.seen * edge * self.persist.powi(age)
+            + self.hp * now.hp_rel
+            + self.tier * now.tier_rel
+            + self.triple * now.trip_rel
+    }
+}
 
 fn turn_idx(turn: i64) -> usize {
     turn.clamp(0, 15) as usize
@@ -51,6 +91,9 @@ fn turn_idx(turn: i64) -> usize {
 pub struct Growth {
     pub avg: Vec<Vec<f32>>,
     pub size: Vec<Vec<u8>>,
+    /// Écarts (en log) entre le board attendu et celui vraiment rencontré, les plus récents
+    #[serde(default)]
+    pub resid: Vec<f32>,
 }
 
 impl Growth {
@@ -73,6 +116,30 @@ impl Growth {
         let emp = v[((v.len() - 1) as f64 * q).round() as usize] as f64;
         let n = v.len() as f64;
         (prior * PRIOR + emp * n) / (PRIOR + n)
+    }
+
+    /// Corrige les réglages avec les écarts déjà constatés (vite au début, puis de moins en moins).
+    pub fn tuned(&self, pr: &Params) -> Params {
+        let n = self.resid.len() as f64;
+        if n < 3.0 {
+            return *pr;
+        }
+        let mean = self.resid.iter().map(|x| *x as f64).sum::<f64>() / n;
+        let var = self.resid.iter().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / (n - 1.0);
+        let w = n / (n + 30.0);
+        Params { bias: pr.bias + w * mean, sigma: ((1.0 - w) * pr.sigma.powi(2) + w * var).sqrt().clamp(0.3, 1.0), ..*pr }
+    }
+
+    /// Un adversaire revu : écart entre ce que les réglages de base attendaient de lui et son vrai board.
+    pub fn observe_resid(&mut self, kb: &KnownBoard, now: &Now, real: &[crate::bg::MinionView]) {
+        let stats: i32 = real.iter().map(|m| m.atk + m.hp).sum();
+        if stats <= 0 || kb.board.is_empty() {
+            return;
+        }
+        self.resid.push(((stats as f64).ln() - PARAMS.expected(kb, now)) as f32);
+        if self.resid.len() > KEEP {
+            self.resid.remove(0);
+        }
     }
 
     pub fn typical_size(&self, turn: i64) -> f64 {
@@ -107,7 +174,7 @@ fn prior_quantile(t: usize, q: f64) -> f64 {
     v[i] + f * (v[i + 1] - v[i])
 }
 
-static GROWTH: RwLock<Growth> = RwLock::new(Growth { avg: Vec::new(), size: Vec::new() });
+static GROWTH: RwLock<Growth> = RwLock::new(Growth { avg: Vec::new(), size: Vec::new(), resid: Vec::new() });
 
 pub fn growth() -> Growth {
     GROWTH.read().map(|g| g.clone()).unwrap_or_default()
@@ -134,13 +201,43 @@ pub fn avg_stats(board: &[crate::bg::MinionView]) -> f64 {
     board.iter().map(|m| (m.atk + m.hp) as f64).sum::<f64>() / board.len() as f64
 }
 
-/// Ce qu'on sait d'un adversaire maintenant.
-#[derive(Clone, Debug)]
+/// Ce qu'on sait d'un adversaire maintenant, situé par rapport au reste du lobby.
+#[derive(Clone, Debug, Default)]
 pub struct Now {
     pub turn: i64,
     pub tier: i64,
     pub triples: i64,
-    pub streak: i32,
+    /// Écarts à la moyenne des joueurs en vie : PV, niveau de taverne, triples
+    pub hp_rel: f64,
+    pub tier_rel: f64,
+    pub trip_rel: f64,
+}
+
+impl Now {
+    /// Sans le lobby : un joueur dans la moyenne.
+    pub fn plain(turn: i64, tier: i64, triples: i64) -> Self {
+        Now { turn, tier, triples, ..Default::default() }
+    }
+
+    pub fn of(turn: i64, h: &HeroView, lobby: &[HeroView]) -> Self {
+        let alive: Vec<&HeroView> = lobby.iter().filter(|x| !x.dead && x.hp > 0).collect();
+        let mean = |f: fn(&HeroView) -> f64, own: f64| {
+            if alive.is_empty() {
+                own
+            } else {
+                alive.iter().map(|x| f(x)).sum::<f64>() / alive.len() as f64
+            }
+        };
+        let (hp, tier, trip) = (h.hp as f64, h.tier as f64, h.triples as f64);
+        Now {
+            turn,
+            tier: h.tier,
+            triples: h.triples,
+            hp_rel: hp - mean(|x| x.hp as f64, hp),
+            tier_rel: tier - mean(|x| x.tier as f64, tier),
+            trip_rel: trip - mean(|x| x.triples as f64, trip),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -167,7 +264,8 @@ pub struct ScenarioView {
 
 /// Les trois scénarios (ou le board tel quel s'il vient d'être vu).
 pub fn project(kb: &KnownBoard, now: &Now, odds: &Odds, pool: &Pool, fx: &Effects, seed: u64) -> Vec<Scenario> {
-    project_with(&growth(), &PARAMS, kb, now, odds, pool, fx, seed)
+    let gr = growth();
+    project_with(&gr, &gr.tuned(&PARAMS), kb, now, odds, pool, fx, seed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -177,12 +275,8 @@ pub fn project_with(gr: &Growth, pr: &Params, kb: &KnownBoard, now: &Now, odds: 
     if age == 0 || seen.is_empty() {
         return vec![Scenario { label: "vu", weight: 1.0, board: seen }];
     }
-    // Avance du joueur sur un board typique quand on l'a vu, qui s'estompe avec le temps.
-    let then = avg_stats(&kb.board) / gr.quantile(kb.turn, 0.5).max(1.0);
-    let edge = then.clamp(0.3, 6.0).powf(pr.persist.powi(age as i32));
-    let streak = 1.0 + pr.streak * now.streak.clamp(-4, 4) as f64;
+    let mid = pr.expected(kb, now);
     let new_triples = (now.triples - kb.triples).max(0) as usize;
-    let boost = edge * streak * (1.0 + pr.triple * new_triples as f64);
     // Types joués : ceux qui reviennent au moins deux fois, sinon tous ceux du board.
     let mut counts = [0u32; 16];
     for m in &seen {
@@ -198,14 +292,14 @@ pub fn project_with(gr: &Growth, pr: &Params, kb: &KnownBoard, now: &Now, odds: 
     let typical = gr.typical_size(now.turn).round() as usize;
     let grow = |n: usize| n.max(seen.len()).min(MAX_BOARD);
     let plans: [(&str, f64, f64, usize, usize); 3] = [
-        ("prudent", 0.25, pr.q[0], grow(seen.len() + (age as usize).div_ceil(2)).min(grow(typical)), 0),
-        ("médian", 0.5, pr.q[1], grow(typical), new_triples),
-        ("fort", 0.25, pr.q[2], MAX_BOARD, new_triples + usize::from(age >= 2)),
+        ("prudent", 0.25, pr.z[0], grow(seen.len() + (age as usize).div_ceil(2)).min(grow(typical)), 0),
+        ("médian", 0.5, pr.z[1], grow(typical), new_triples),
+        ("fort", 0.25, pr.z[2], MAX_BOARD, new_triples + usize::from(age >= 2)),
     ];
     plans
         .iter()
         .enumerate()
-        .map(|(k, &(label, weight, q, size, triples))| {
+        .map(|(k, &(label, weight, z, size, triples))| {
             let mut rng = SmallRng::seed_from_u64(seed.wrapping_mul(31).wrapping_add(k as u64));
             let mut board = seen.clone();
             while board.len() < size {
@@ -234,9 +328,9 @@ pub fn project_with(gr: &Growth, pr: &Params, kb: &KnownBoard, now: &Now, odds: 
                 }
                 m.golden = true;
             }
-            // Stats : on amène la moyenne du board à celle visée, en gardant les proportions.
-            let target = gr.quantile(now.turn, q) * boost;
-            let cur = board.iter().map(|m| (m.atk + m.hp) as f64).sum::<f64>() / board.len().max(1) as f64;
+            // Stats : on amène le total du board à celui visé, en gardant les proportions.
+            let target = (mid + z * pr.sigma).exp();
+            let cur = board.iter().map(|m| (m.atk + m.hp) as f64).sum::<f64>();
             let f = (target / cur.max(1.0)).max(1.0);
             for m in board.iter_mut() {
                 m.atk = ((m.atk as f64 * f).round() as i32).max(m.atk);

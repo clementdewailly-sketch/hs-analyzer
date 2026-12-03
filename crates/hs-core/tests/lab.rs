@@ -67,3 +67,16 @@ fn a_bot_guided_by_the_advisor_plays_full_games() {
     assert!(mine.iter().all(|r| r.size <= 7 && (1..=6).contains(&r.tier)));
     assert!(mine.iter().any(|r| r.size >= 3), "le joueur guidé achète des serviteurs");
 }
+
+#[test]
+fn a_round_budget_at_zero_grows_back_when_the_lab_is_short() {
+    let mut cfg = Arena::default_config();
+    cfg.scaling[5] = 0.0;
+    let lab: Vec<(usize, f64)> = (0..40).map(|_| (5, 4.0)).collect();
+    let mut real = hs_core::bg::projection::Growth::default();
+    for _ in 0..10 {
+        real.observe(5, &[hs_core::bg::MinionView { atk: 4, hp: 4, ..Default::default() }]);
+    }
+    Arena::recalibrate(&mut cfg, &lab, &real, 8);
+    assert!(cfg.scaling[5] > 0.0);
+}

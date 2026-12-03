@@ -121,6 +121,10 @@ pub enum Fx {
     CatacombCrasher,
     SaroniteColossus,
     VindictivePreacher,
+    FloatingSacrifice,
+    TimewarpedNzothSpawn,
+    TimewarpedBassgill,
+    TimewarpedNightmare,
     HammerAce,
     DefenseMechanism,
     PrototypeDesigner,
@@ -152,6 +156,9 @@ const TABLE: &[(&str, Fx)] = &[
     ("BG30_129", CatacombCrasher),
     ("BG37_039", SaroniteColossus),
     ("BG37_054", VindictivePreacher),
+    ("BG37_Giant_531", TimewarpedNzothSpawn),
+    ("BG34_Giant_071", TimewarpedBassgill),
+    ("BG37_Giant_822", TimewarpedNightmare),
     ("BG37_019", HammerAce),
     ("BG37_182", DefenseMechanism),
     ("BG37_018", PrototypeDesigner),
@@ -199,7 +206,7 @@ const TABLE: &[(&str, Fx)] = &[
     ("BG34_856", Neutral),
     ("BG36_101", Neutral),
     ("BG36_108", Neutral),
-    ("BG36_113", Neutral),
+    ("BG36_113", FloatingSacrifice),
     ("BG36_202", TastyLobster),
     ("BG36_207", WolfPup),
     ("BG36_521", Neutral),
@@ -420,6 +427,8 @@ pub struct Effects {
     dr_pool: Vec<String>,
     /// Effets de combat lus dans le texte des cartes non codées
     texts: HashMap<String, crate::bg::cardtext::CombatText>,
+    /// Cartes dont le texte n'agit qu'en taverne : sans effet en combat
+    shop_only: std::collections::HashSet<String>,
 }
 
 impl Default for Effects {
@@ -438,6 +447,7 @@ impl Effects {
             sdn: defaults::SDN.iter().copied().collect(),
             dr_pool: Vec::new(),
             texts: HashMap::new(),
+            shop_only: Default::default(),
         };
         for (id, atk, hp, tier, races, flags) in defaults::MINIONS {
             let races = super::engine::race_bits(&races.split(',').collect::<Vec<_>>());
@@ -455,15 +465,19 @@ impl Effects {
     /// (râle d'agonie, début du combat : invocations, stats, dégâts).
     pub fn load_texts<'t>(&mut self, cards: impl Iterator<Item = (&'t str, &'t str)>) {
         let mut texts = HashMap::new();
+        let mut shop_only = std::collections::HashSet::new();
         for (id, text) in cards {
             if self.table.contains_key(id) || self.golden_to_base.contains_key(id) {
                 continue;
             }
             if let Some(t) = crate::bg::cardtext::parse_combat(text, self.sdn_of(id)) {
                 texts.insert(id.to_string(), t);
+            } else if !text.is_empty() && !crate::bg::cardtext::combat_relevant(text) {
+                shop_only.insert(id.to_string());
             }
         }
         self.texts = texts;
+        self.shop_only = shop_only;
         self.build_protos();
     }
 
@@ -502,6 +516,7 @@ impl Effects {
         match self.table.get(base) {
             Some(f) => *f,
             None if self.texts.contains_key(base) => Text,
+            None if self.shop_only.contains(base) => Neutral,
             None => Unknown,
         }
     }
@@ -1190,9 +1205,49 @@ pub fn extra_deathrattles(c: &Combat, side: usize) -> i32 {
 
 /// Râle d'agonie. Renvoie vrai si le serviteur en avait un.
 pub fn deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool {
+    // Râles d'agonie conférés (Cauchemar chronodistordu)
+    let mut given = false;
+    for s in m.stash.iter().filter(|s| s.card_id.starts_with("BG37_Giant_822")) {
+        let x = c.fx.make(&s.card_id);
+        c.summon(side, x, pos);
+        given = true;
+    }
+    own_deathrattle(c, side, m, pos) || given
+}
+
+fn own_deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool {
     let g = m.g();
     match m.fx {
         HarmlessBonehead => summon_n(c, side, pos, "BG_ICC_026t", 1, 1, 2 * g),
+        FloatingSacrifice => buff_deity(c, side, v(m, 0, 2) * g, v(m, 1, 1) * g),
+        // Rejeton de N'Zoth chronodistordu : ses meilleures stats vont à la Divinité
+        TimewarpedNzothSpawn => {
+            let (sa, sh) = c.sides[side].start.iter().find(|(u, _, _)| *u == m.uid).map_or((m.atk, 1), |(_, a, h)| (*a, *h));
+            buff_deity(c, side, m.atk.max(sa) * g, sh.max(1) * g);
+        }
+        // Basse-branchie chronodistordu : le serviteur de la main aux PV les plus élevés arrive
+        // avec Bouclier divin (la main adverse est inconnue)
+        TimewarpedBassgill => {
+            for k in 0..g as usize {
+                let best = c.sides[side].hand.iter().enumerate().max_by_key(|(_, h)| h.hp).map(|(i, _)| i);
+                let Some(i) = best else { break };
+                let mut h = c.sides[side].hand.remove(i);
+                h.divine_shield = true;
+                c.summon(side, h, pos + k);
+            }
+        }
+        // Cauchemar chronodistordu : un autre Mort-vivant allié gagne « Râle d'agonie : invoque
+        // un cauchemar chronodistordu » (marqueur dans sa réserve)
+        TimewarpedNightmare => {
+            let undead: Vec<u32> = c.boards[side].iter().filter(|x| x.alive() && x.uid != m.uid && x.is_race("UNDEAD")).map(|x| x.uid).collect();
+            if !undead.is_empty() {
+                let t = undead[rand::Rng::gen_range(&mut *c.rng, 0..undead.len())];
+                let id = if m.golden { "BG37_Giant_822_G" } else { "BG37_Giant_822" };
+                if let Some(x) = c.get_mut(side, t) {
+                    x.stash.push(Minion::new(id, 0, 0));
+                }
+            }
+        }
         Manasaber => {
             for i in 0..2 * g {
                 let mut t = c.fx.token("BG26_800t", 0, 1);

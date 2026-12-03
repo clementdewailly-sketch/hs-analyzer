@@ -843,7 +843,9 @@ impl Arena<'_> {
             let ratio = (r[r.len() / 2] / l[l.len() / 2].max(0.5)).clamp(0.5, 2.0);
             gaps.push(ratio.ln().abs());
             // Le budget de ce tour bouge d'un petit pas vers ce qui manque (ou ce qui déborde)
-            cfg.scaling[round] = (cfg.scaling[round] * ratio.powf(0.3).clamp(0.85, 1.2)).max(0.0);
+            // (un budget tombé à zéro repart d'un petit montant s'il manque des stats)
+            let cur = if ratio > 1.0 { cfg.scaling[round].max(0.5) } else { cfg.scaling[round] };
+            cfg.scaling[round] = (cur * ratio.powf(0.3).clamp(0.85, 1.2)).max(0.0);
         }
         (!gaps.is_empty()).then(|| (gaps.iter().sum::<f64>() / gaps.len() as f64).exp())
     }

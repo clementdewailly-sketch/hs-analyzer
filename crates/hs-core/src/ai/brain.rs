@@ -15,7 +15,7 @@ use crate::sim::SimSummary;
 
 pub type SharedBrain = Arc<Mutex<Brain>>;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const FEATURES: usize = 14;
 const MAX_SAMPLES: usize = 5000;
 const MAX_ISSUES: usize = 300;
@@ -74,6 +74,9 @@ pub struct GameStat {
     /// Place prévue par le labo au dernier combat
     #[serde(default)]
     pub forecast: Option<f64>,
+    /// Notée avant une remise à zéro de l'IA : le rejeu de son journal la corrige
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 /// Le conseiller a-t-il été suivi, et avec quel résultat ?
@@ -162,6 +165,16 @@ fn stats(b: &[MinionView]) -> i32 {
 impl Brain {
     pub fn load(dir: &Path) -> Brain {
         let mut b: Brain = std::fs::read_to_string(dir.join("cerveau.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if b.version < 3 {
+            // Avant la v3, les victoires contre un fantôme passaient pour des égalités et la place
+            // finale pouvait être fausse : on réapprend tout depuis les journaux. Les parties notées
+            // restent (avec leurs conseils suivis) et le rejeu de leur journal corrige leurs résultats.
+            let mut games = std::mem::take(&mut b.games);
+            for g in &mut games {
+                g.stale = true;
+            }
+            b = Brain { games, ..Default::default() };
+        }
         if b.version != VERSION {
             // Format changé : on garde les statistiques, le réseau et ses exemples repartent de zéro.
             b.net = None;
@@ -184,6 +197,12 @@ impl Brain {
     /// Un board adverse vu à ce tour : il enrichit les boards typiques.
     pub fn observe_board(&mut self, turn: i64, board: &[MinionView]) {
         self.growth.observe(turn, board);
+        crate::bg::projection::set_growth(self.growth.clone());
+    }
+
+    /// Un adversaire revu : l'écart à ce qu'on attendait de lui recale les projections suivantes.
+    pub fn observe_resid(&mut self, kb: &crate::bg::KnownBoard, now: &crate::bg::projection::Now, real: &[MinionView]) {
+        self.growth.observe_resid(kb, now, real);
         crate::bg::projection::set_growth(self.growth.clone());
     }
 
@@ -421,6 +440,16 @@ impl Brain {
     // --- Parties et conseils --------------------------------------------------------
 
     pub fn observe_game(&mut self, g: GameStat) {
+        // Une partie déjà notée, rejouée depuis son journal : on corrige ses résultats.
+        if let Some(old) = self.games.iter_mut().find(|o| o.stale && o.hero == g.hero && o.turns == g.turns && o.duo == g.duo) {
+            old.place = g.place;
+            old.wins = g.wins;
+            old.ties = g.ties;
+            old.losses = g.losses;
+            old.main_race = g.main_race;
+            old.stale = false;
+            return;
+        }
         self.games.push(g);
     }
 

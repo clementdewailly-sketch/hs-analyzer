@@ -151,8 +151,15 @@ impl Deity {
     }
 }
 
-/// Aberrations alliées mortes avant que la Divinité se réveille (texte du sceau)
-pub const DEITY_WAKE: i32 = 4;
+/// Aberrations alliées mortes avant que la Divinité se réveille : « Divinité (X) » sur sa carte
+/// (N'Zoth 3, C'Thun et Y'Shaarj 4).
+pub fn deity_wake(card_id: &str) -> i32 {
+    if card_id.starts_with("BGFYM_009") {
+        3
+    } else {
+        4
+    }
+}
 const ABERRATION_BIT: u16 = 1 << 10;
 
 /// C'Thun, N'Zoth, Y'Shaarj (et leurs versions dorées)
@@ -282,7 +289,7 @@ impl<'a> Combat<'a> {
         best.hp = sh.max(1);
         st.dead_aberrations.push(best);
         st.aberrations += 1;
-        if st.deity_awake || st.aberrations < DEITY_WAKE {
+        if st.deity_awake || st.deity.as_ref().is_none_or(|d| st.aberrations < deity_wake(&d.card_id)) {
             return;
         }
         let Some(d) = st.deity.clone() else { return };

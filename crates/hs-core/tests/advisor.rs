@@ -153,10 +153,10 @@ fn projects_known_boards_into_three_scenarios() {
         triples: 0,
         deity: None,
     };
-    let seen = projection::project(&kb, &Now { turn: 4, tier: 3, triples: 0, streak: 0 }, &odds, &pool, &fx, 1);
+    let seen = projection::project(&kb, &Now::plain(4, 3, 0), &odds, &pool, &fx, 1);
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].stats(), 21);
-    let sc = projection::project(&kb, &Now { turn: 8, tier: 5, triples: 1, streak: 3 }, &odds, &pool, &fx, 1);
+    let sc = projection::project(&kb, &Now::plain(8, 5, 1), &odds, &pool, &fx, 1);
     assert_eq!(sc.iter().map(|s| s.label).collect::<Vec<_>>(), ["prudent", "médian", "fort"]);
     assert!(sc[0].stats() <= sc[1].stats() && sc[1].stats() <= sc[2].stats(), "{:?}", sc.iter().map(|s| s.stats()).collect::<Vec<_>>());
     assert!(sc.iter().all(|s| s.board.len() >= 3 && s.board.len() <= 7));

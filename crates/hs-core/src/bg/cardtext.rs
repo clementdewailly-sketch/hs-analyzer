@@ -18,6 +18,62 @@ use crate::sim::engine::race_bit;
 pub const TEXT_FACTOR: f64 = 3.5;
 
 static TEXTS: RwLock<Option<HashMap<String, TextFx>>> = RwLock::new(None);
+static LINKS: RwLock<Option<HashMap<String, (u16, u16)>>> = RwLock::new(None);
+
+/// Familles de synergie hors types (bits 12 à 15, au-dessus de ceux des types).
+pub const KW_DEATHRATTLE: u16 = 1 << 12;
+pub const KW_BATTLECRY: u16 = 1 << 13;
+pub const KW_SHIELD: u16 = 1 << 14;
+pub const KW_END_TURN: u16 = 1 << 15;
+pub const KW_ALL: u16 = KW_DEATHRATTLE | KW_BATTLECRY | KW_SHIELD | KW_END_TURN;
+
+/// Ce qu'une carte récompense (types cités, mécaniques citées) et les mécaniques qu'elle a.
+/// « Vos râles d'agonie se déclenchent… » récompense les Râles d'agonie ; « Râle d'agonie : … »
+/// en tête de texte en est un : les titres en gras (et les mots-clés de la carte) sont écartés.
+pub fn keyword_links(text: &str, mechanics: &[String]) -> (u16, u16) {
+    let has = mechanics.iter().fold(0, |acc, m| {
+        acc | match m.as_str() {
+            "DEATHRATTLE" => KW_DEATHRATTLE,
+            "BATTLECRY" => KW_BATTLECRY,
+            "DIVINE_SHIELD" => KW_SHIELD,
+            "END_OF_TURN_TRIGGER" => KW_END_TURN,
+            _ => 0,
+        }
+    });
+    // Titres « <b>Râle d'agonie :</b> » ou « <b>Cri de guerre</b> et <b>râle d'agonie :</b> »,
+    // puis les mots-clés en gras du début (ceux de la carte).
+    let t = text.to_lowercase().replace('’', "'").replace("[x]", "");
+    let mut rest = String::new();
+    let mut lead = true;
+    let blank = |x: &str| x.chars().all(|c| c == ',' || c == '.' || c.is_whitespace());
+    for part in t.split("<b>") {
+        let (bold, after) = part.split_once("</b>").unwrap_or(("", part));
+        let after_t = after.trim_start();
+        if !(lead || bold.trim_end().ends_with(':') || after_t.starts_with(':') || after_t.starts_with("et ")) {
+            rest.push_str(bold);
+        }
+        rest.push(' ');
+        rest.push_str(after);
+        lead &= blank(after);
+    }
+    let refs = [
+        ("râle d'agonie", KW_DEATHRATTLE),
+        ("râles d'agonie", KW_DEATHRATTLE),
+        ("cri de guerre", KW_BATTLECRY),
+        ("cris de guerre", KW_BATTLECRY),
+        ("bouclier divin", KW_SHIELD),
+        ("effets de fin de tour", KW_END_TURN),
+    ]
+    .iter()
+    .filter(|(w, _)| rest.contains(w))
+    .fold(0, |acc, (_, b)| acc | b);
+    (refs, has)
+}
+
+/// (ce que la carte récompense, ce qu'elle a) : types dans les bits bas, mécaniques au-dessus.
+pub fn links(card_id: &str) -> (u16, u16) {
+    LINKS.read().ok().and_then(|l| l.as_ref()?.get(card_id).copied()).unwrap_or((0, 0))
+}
 
 /// Lit toutes les cartes Battlegrounds de la base (appelé quand les cartes sont chargées).
 pub fn load(db: &crate::carddb::CardDb, fx: &crate::sim::Effects) {
@@ -32,6 +88,18 @@ pub fn load(db: &crate::carddb::CardDb, fx: &crate::sim::Effects) {
         .collect();
     if let Ok(mut w) = TEXTS.write() {
         *w = Some(map);
+    }
+    let links: HashMap<String, (u16, u16)> = db
+        .cards
+        .values()
+        .filter(|c| c.kind == "MINION" && (c.id.starts_with("BG") || c.id.starts_with("TB_Bacon") || c.id.starts_with("EBG")))
+        .map(|c| {
+            let (refs, has) = keyword_links(&c.text, &c.mechanics);
+            (c.id.clone(), (refs | db.refs(&c.id), has))
+        })
+        .collect();
+    if let Ok(mut w) = LINKS.write() {
+        *w = Some(links);
     }
 }
 
@@ -269,6 +337,28 @@ pub struct CombatText {
 }
 
 /// Lit un râle d'agonie ou un effet de début de combat dans le texte d'une carte.
+/// Vrai si le texte peut agir pendant un combat. Faux pour les cartes qui n'agissent qu'en
+/// taverne (achats, ventes, sorts, actualisations, cartes obtenues…) : le simulateur les traite
+/// alors comme des serviteurs sans effet au lieu de « non simulés ».
+pub fn combat_relevant(text: &str) -> bool {
+    let t = clean(text, [0; 4]).replace("mort-vivant", "").replace("morts-vivants", "");
+    // Un râle d'agonie ou une vengeance qui ne donne qu'une carte, de l'or ou une actualisation
+    // n'agit pas sur le combat en cours.
+    let gives_only = |key: &str| {
+        t.split(key).skip(1).all(|after| {
+            let clause = after.split(['.', '!']).next().unwrap_or("");
+            ["vous obtenez", "vous gagnez", "actualisation", "pièce", "votre main"].iter().any(|w| clause.contains(w)) && !clause.contains("invoque")
+        })
+    };
+    let words = [
+        "début du combat", "attaqu", " tue", "meurt", "meurent", "mort", "invoqu", "dégât", "perd", "combat", "détruit", "ralliement",
+        "réincarné", "gagne de l'atq", "a gagné", "râles d'agonie",
+    ];
+    let dr = t.contains("râle d'agonie") && !gives_only("râle d'agonie");
+    let av = t.contains("vengeance") && !gives_only("vengeance");
+    dr || av || words.iter().any(|w| t.contains(w))
+}
+
 pub fn parse_combat(text: &str, sdn: [i32; 4]) -> Option<CombatText> {
     let t = clean(text, sdn);
     let (when, start) = if let Some(p) = t.find("râle d'agonie") {
@@ -356,5 +446,42 @@ mod tests {
         assert_eq!(c.buff, Some((1, 2, Target::Race(race_bit("DEMON")))));
         let c = parse_combat("Râle d’agonie_: vous invoquez et obtenez {0}_Pirates aléatoires.", [2, 0, 0, 0]).unwrap();
         assert_eq!((c.summon, c.summon_race), (Some((2, 0, 0)), race_bit("PIRATE")));
+    }
+}
+
+#[cfg(test)]
+mod keyword_links_test {
+    use super::*;
+
+    fn kw(t: &str, m: &[&str]) -> (u16, u16) {
+        keyword_links(t, &m.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn payoffs_and_own_keywords() {
+        assert_eq!(kw("Vos <b>Râles d’agonie</b> se déclenchent une fois supplémentaire.", &["AURA"]).0, KW_DEATHRATTLE);
+        assert_eq!(kw("<b>Râle d’agonie :</b> Invoque une tortue 2/3 avec <b>Provocation</b>.", &["DEATHRATTLE"]), (0, KW_DEATHRATTLE));
+        assert_eq!(kw("<b>Provocation</b> <b>Cri de guerre</b> et <b>Râle d’agonie :</b> Vous obtenez un ragoût.", &["BATTLECRY", "DEATHRATTLE"]).0, 0);
+        assert_eq!(kw("<b>Bouclier divin</b> Chaque fois qu’une <b>gemme de sang</b> a été jouée sur lui…", &["DIVINE_SHIELD"]).0, 0);
+        assert_eq!(kw("<b>Ralliement :</b> Déclenche votre <b>Râle d’agonie</b> le plus à gauche.", &[]).0, KW_DEATHRATTLE);
+        assert_eq!(kw("Une fois qu’un serviteur allié a perdu <b>Bouclier divin</b>, donne +1/+1 à vos serviteurs.", &[]).0, KW_SHIELD);
+        assert_eq!(kw("Vos effets de fin de tour se déclenchent deux fois.", &[]).0, KW_END_TURN);
+        assert_eq!(kw("Vos <b>Cris de guerre</b> se déclenchent deux fois.", &[]).0, KW_BATTLECRY);
+    }
+}
+
+#[cfg(test)]
+mod combat_relevance {
+    use super::combat_relevant;
+
+    #[test]
+    fn shop_only_cards_are_recognised() {
+        assert!(!combat_relevant("<b>Provocation</b> Une fois que vous avez acheté un Élémentaire, gagne ses caractéristiques."));
+        assert!(!combat_relevant("<b>Râle d’agonie :</b> vous obtenez une carte Pièce de la taverne."));
+        assert!(!combat_relevant("<b>Vengeance (4) :</b> vous gagnez une <b>actualisation</b> gratuite."));
+        assert!(combat_relevant("<b>Râle d’agonie :</b> invoque deux squelettes 1/1."));
+        assert!(combat_relevant("Chaque fois qu’un serviteur allié est attaqué, lui donne définitivement +8 ATQ."));
+        assert!(combat_relevant("<b>Vengeance (3) :</b> donne +7/+7 à votre <b>Divinité</b>."));
+        assert!(combat_relevant("Vos râles d’agonie se déclenchent une fois supplémentaire."));
     }
 }

@@ -348,6 +348,7 @@ function renderPlan(s, adv) {
     : `Simulé contre ${[...new Set(rec.opponents.map((n) => n.replace(/ \((prudent|médian|fort)\)$/, "")))].join(", ")}, boards projetés à aujourd'hui`;
   sub += ` (${num(rec.combats)} combats en ${Math.max(1, Math.round(rec.micros / 1000))} ms).`;
   if (b.lethal >= 0.01) sub = `Risque de mort ${pct(b.lethal)} %. ` + sub;
+  if (b.synergies && b.synergies.length) sub = `Synergies : ${b.synergies.join(", ")}. ` + sub;
   $("plan-sub").textContent = sub;
 }
 
