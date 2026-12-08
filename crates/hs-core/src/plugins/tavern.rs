@@ -271,7 +271,7 @@ fn board_synergy(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> BoardSynergy 
         deity: inp.deity.clone(),
         ..Default::default()
     };
-    synergy::analyze(inp.turn, &inp.board, &me, &opps, fx, 300)
+    synergy::analyze(inp.turn, &inp.board, &inp.offers, &me, &opps, fx, 300)
 }
 
 fn describe_synergy(b: &BoardSynergy) -> String {
@@ -280,8 +280,15 @@ fn describe_synergy(b: &BoardSynergy) -> String {
     if let Some(c) = b.cards.iter().max_by(|x, y| x.utility.total_cmp(&y.utility)) {
         parts.push(format!("{} porte {} % de la force du board", c.name, pct(c.share)));
     }
-    if let Some(p) = b.pairs.first().filter(|p| p.value > 0.0) {
-        parts.push(format!("meilleur duo : {} ({:+} % de force ensemble)", p.names.join(" + "), pct(p.value)));
+    if let Some(p) = b.pairs.iter().find(|p| p.value > 0.0) {
+        parts.push(format!("meilleur duo : {} (+{} points de victoire grâce à leurs effets combinés)", p.names.join(" + "), pct(p.value)));
+    }
+    if let Some(p) = b.pairs.iter().find(|p| p.value < -0.05) {
+        parts.push(format!("{} se gênent ({} points)", p.names.join(" et "), pct(p.value)));
+    }
+    if let Some(o) = b.offers.iter().filter(|o| o.effect >= 0.03).max_by(|x, y| x.effect.total_cmp(&y.effect)) {
+        let with = o.partner.as_ref().map_or(String::new(), |p| format!(", surtout avec {}", p.0));
+        parts.push(format!("dans la taverne, {} irait bien avec ton board (+{} points{with})", o.name, pct(o.effect)));
     }
     if let Some(c) = b.cards.iter().min_by(|x, y| x.utility.total_cmp(&y.utility)).filter(|c| c.utility < 0.02 && c.tavern < 1.0) {
         parts.push(format!("{} n'apporte presque rien en combat", c.name));
@@ -313,6 +320,8 @@ fn step_text(s: &Step) -> String {
         "upgrade" => format!("monte au {}", s.name.to_lowercase()),
         "buy" => format!("achète {}", s.name),
         "play" => format!("joue {}", s.name),
+        "reroll" => format!("relance la taverne ({})", s.name),
+        "freeze" => format!("gèle la taverne ({})", s.name),
         _ => s.name.clone(),
     }
 }
@@ -346,6 +355,7 @@ impl Tavern {
             spells: tav.spell_offers.clone(),
             deity: st.deity.clone(),
             synergy: 0.0,
+            archetype: advisor::ARCHETYPE,
         };
         Some((input, intel, tav))
     }

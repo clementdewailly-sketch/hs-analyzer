@@ -224,6 +224,8 @@ pub struct Arena<'a> {
     pub guided: Option<usize>,
     /// Prime de synergie du joueur guidé (essais du spécialiste des synergies)
     pub synergy: f64,
+    /// Joueur guidé : poids de la direction de composition (archétypes), 1 comme en partie
+    pub archetype: f64,
     /// Boards des autres joueurs au début du tour (ce que le conseiller voit)
     boards: RefCell<Vec<(usize, Side)>>,
     /// Parties en Duo : 4 équipes de deux, PV partagés, combats en relais
@@ -234,7 +236,7 @@ pub struct Arena<'a> {
 
 impl<'a> Arena<'a> {
     pub fn new(cfg: Config, pool: &'a Pool, fx: &'a Effects) -> Self {
-        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new(), spells: Vec::new(), guided: None, synergy: 0.0, boards: RefCell::new(Vec::new()), duo: false, timewarped: [fx.timewarped(3), fx.timewarped(5)] }
+        Arena { round: Cell::new(0), cfg, pool, fx, measured: None, from_measured: Cell::new(0.0), from_budget: Cell::new(0.0), text: HashMap::new(), text_factor: 1.0, from_text: Cell::new(0.0), powers: Vec::new(), spells: Vec::new(), guided: None, synergy: 0.0, archetype: crate::bg::advisor::ARCHETYPE, boards: RefCell::new(Vec::new()), duo: false, timewarped: [fx.timewarped(3), fx.timewarped(5)] }
     }
 
     /// Les bots appliquent ce que chaque carte fait vraiment (mesuré dans le Power.log).
@@ -706,6 +708,7 @@ impl<'a> Arena<'a> {
                 spells: Vec::new(),
                 deity: None,
                 synergy: self.synergy,
+                archetype: self.archetype,
             };
             let rec = advisor::advise(&inp, self.pool, self.fx);
             for st in &rec.best.steps {

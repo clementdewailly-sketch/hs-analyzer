@@ -56,6 +56,7 @@ fn input(board: Vec<MinionView>, offers: Vec<MinionView>, gold: i64, opp: Vec<Op
         spells: Vec::new(),
         deity: None,
         synergy: 0.0,
+        archetype: 1.0,
     }
 }
 

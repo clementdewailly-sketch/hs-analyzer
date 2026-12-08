@@ -129,6 +129,9 @@ pub enum Fx {
     TimewarpedGhoul,
     TimewarpedCrawler,
     TimewarpedReplicator,
+    TimewarpedHyena,
+    TimewarpedCageGnawer,
+    TimewarpedGoldrinn,
     HammerAce,
     DefenseMechanism,
     PrototypeDesigner,
@@ -166,6 +169,9 @@ const TABLE: &[(&str, Fx)] = &[
     ("BG34_Giant_331", TimewarpedGhoul),
     ("BG34_Giant_081", TimewarpedCrawler),
     ("BG37_515", TimewarpedReplicator),
+    ("BG34_Giant_581", TimewarpedHyena),
+    ("BG37_Giant_303", TimewarpedCageGnawer),
+    ("BG34_Giant_362", TimewarpedGoldrinn),
     ("BG37_019", HammerAce),
     ("BG37_182", DefenseMechanism),
     ("BG37_018", PrototypeDesigner),
@@ -367,6 +373,7 @@ const NO_COMBAT_EFFECT: &[&str] = &[
     "BG34_Giant_314", // Poète : garde les bonus pour plus tard
     "BG34_Giant_644", // Fendeur : gemmes de sang des prochains tours
     "BG34_Giant_201", // Sanglier : Bête dorée en main
+    "BG37_Giant_500", // Huhuran : quand on joue un serviteur (taverne)
     "TB_BaconShop_HERO_45_Buddy", // Malfrat loyal : copie en main
     "BG34_Giant_082",
     "BG34_Giant_602",
@@ -700,6 +707,7 @@ fn is_deathrattle(fx: Fx) -> bool {
             | SewerRat
             | Ghastcoiler
             | Goldrinn
+            | TimewarpedGoldrinn
             | Nadina
             | Plaguerunner
             | SanguineChampion
@@ -775,6 +783,13 @@ fn snapshot(c: &Combat, side: usize) -> Snap {
 fn present_races(c: &Combat, side: usize) -> Vec<&'static str> {
     let bits = c.boards[side].iter().fold(0u16, |a, m| a | m.races);
     super::engine::RACES.iter().enumerate().filter(|(i, r)| bits & (1 << i) != 0 && **r != "ALL").map(|(_, r)| *r).collect()
+}
+
+/// Bénédiction de Goldrinn, `n` fois : les Bêtes ont +1/+1 pour la partie, y compris celles à venir.
+fn goldrinn_blessing(c: &mut Combat, side: usize, n: i32) {
+    c.sides[side].beast_aura.0 += n;
+    c.sides[side].beast_aura.1 += n;
+    buff_all(c, side, |x| x.is_race("BEAST"), n, n);
 }
 
 fn buff_all(c: &mut Combat, side: usize, f: impl Fn(&Minion) -> bool, atk: i32, hp: i32) {
@@ -1098,6 +1113,7 @@ pub fn on_friendly_attack(c: &mut Combat, side: usize, a: u32, _t: u32) {
             ProdigiousTusker if uid != a => c.play_gems(side, a, f.g()),
             RoaringRecruiter if uid != a && att.is_race("DRAGON") => c.buff(side, a, v(&f, 0, 2), v(&f, 1, 2)),
             CageGnawer if att.is_race("BEAST") => buff_all(c, side, |x| x.is_race("BEAST"), v(&f, 0, 1), v(&f, 1, 1)),
+            TimewarpedCageGnawer if uid != a && att.is_race("BEAST") => goldrinn_blessing(c, side, f.g()),
             BloodsnoutWarlord if att.is_race("QUILBOAR") => {
                 for u in c.alive(side) {
                     c.play_gems(side, u, v(&f, 0, 1));
@@ -1172,6 +1188,7 @@ pub fn on_friendly_death(c: &mut Combat, side: usize, dead: &Minion) {
         let Some(f) = c.get(side, uid).cloned() else { continue };
         match fx {
             RotHideGnoll => c.buff(side, uid, f.g(), 0),
+            TimewarpedHyena if uid != dead.uid && dead.is_race("BEAST") => c.buff(side, uid, v(&f, 0, 2), v(&f, 1, 3)),
             EternalKnight if dead.fx == EternalKnight => c.buff(side, uid, f.g(), f.g()),
             _ => {}
         }
@@ -1401,6 +1418,7 @@ fn own_deathrattle(c: &mut Combat, side: usize, m: &Minion, pos: usize) -> bool 
                 c.summon(side, x, pos + i as usize);
             }
         }
+        TimewarpedGoldrinn => goldrinn_blessing(c, side, 2 * g),
         Goldrinn => {
             let (a, h) = (v(m, 0, 3), v(m, 1, 3));
             c.sides[side].beast_aura.0 += a;

@@ -306,10 +306,13 @@ function renderStage(s, adv, fight, fighting) {
     // L'ordre est celui du jeu : on annote sans trier.
     const spells = tav.spell_offers || [];
     const spellPick = rec && rec.best.steps.find((st) => st.kind === "spell");
+    const synAdv = adv.find((a) => a.plugin === "tavern" && a.key === "synergy");
+    const synFits = (synAdv && synAdv.data.board && synAdv.data.board.turn === s.turn && synAdv.data.board.offers) || [];
     top = tav.offers.length
       ? tav.offers.map((m, i) => {
           const o = rec && rec.offers.find((x) => x.index === i && x.card_id === m.card_id);
-          return card(m, { badge: offerBadge(o), cls: [tav.frozen && "frozen", o && o.in_best && "picked"].filter(Boolean).join(" ") });
+          const fit = synFits.find((x) => x.index === i && x.card_id === m.card_id);
+          return card(m, { badge: offerBadge(o, fit), cls: [tav.frozen && "frozen", o && o.in_best && "picked"].filter(Boolean).join(" ") });
         }).join("")
       : `<span class="empty">La taverne est vide.</span>`;
     if (spells.length) top += `<span class="divider" aria-hidden="true"></span>` + spells.map((sp) => spellCard(sp, spellPick && spellPick.card_id === sp.card_id)).join("");
@@ -343,10 +346,18 @@ function renderStage(s, adv, fight, fighting) {
   setHTML($("hand-board"), board(hand, ""));
 }
 
-function offerBadge(o) {
-  if (!o) return `<div class="badges"></div>`;
+function offerBadge(o, fit) {
   const parts = [];
+  if (fit && fit.effect >= 0.03) {
+    const with_ = fit.partner ? `, surtout avec ${fit.partner[0]}` : "";
+    parts.push(`<span class="syn" title="Son effet apporterait ${pct(fit.effect)} points de victoire à ton board, à stats égales${esc(with_)}">Synergie</span>`);
+  }
+  if (!o) return `<div class="badges">${parts.join("")}</div>`;
   if (o.in_best) parts.push(`<span class="pick">Conseillé</span>`);
+  if (o.comp) {
+    const role = o.comp.startsWith("pièce") ? "Clé" : o.comp.startsWith("soutien") ? "Soutien" : "Bonus";
+    parts.push(`<span class="comp" title="${esc(o.comp)}">${role}</span>`);
+  }
   if (o.triple) parts.push(`<span class="soft">Triple</span>`);
   else if (o.pair) parts.push(`<span class="soft">Paire</span>`);
   if (Math.abs(o.win_delta) >= 0.01) {
@@ -362,6 +373,8 @@ const STEP = {
   buy: ["i-coin", "Acheter"],
   play: ["i-card", "Jouer"],
   spell: ["i-coin", "Acheter le sort"],
+  reroll: ["i-reroll", "Relancer"],
+  freeze: ["i-snow", "Geler"],
 };
 
 function renderPlan(s, adv) {
@@ -383,7 +396,7 @@ function renderPlan(s, adv) {
   setHTML($("plan-steps"), b.steps.length
     ? b.steps.map((st) => {
         const [ic, verb] = STEP[st.kind] || ["i-card", ""];
-        const what = st.kind === "upgrade" ? st.name.toLowerCase() : esc(st.name);
+        const what = st.kind === "upgrade" ? st.name.toLowerCase() : /^(reroll|freeze)$/.test(st.kind) ? `la taverne <small>(${esc(st.name)})</small>` : esc(st.name);
         const gold = st.kind === "sell" ? " <span>+1</span>" : st.kind === "buy" ? " <span>−3</span>" : "";
         return `<li class="${st.kind}">${icon(ic)}<div><b>${verb}</b> ${what}${gold}</div></li>`;
       }).join("")
@@ -399,6 +412,12 @@ function renderPlan(s, adv) {
   if (b.lethal >= 0.01) sub = `Risque de mort ${pct(b.lethal)} %. ` + sub;
   if (b.synergies && b.synergies.length) sub = `Synergies : ${b.synergies.join(", ")}. ` + sub;
   $("plan-sub").textContent = sub;
+  // Les compositions vers lesquelles va le board, et ce qui leur manque
+  const dirs = (b.directions || []).filter((d) => d.progress > 0);
+  setHTML($("plan-dir"), dirs.map((d, i) => {
+    const miss = d.missing.slice(0, 3).map((m) => esc(m[0])).join(", ");
+    return `<div class="dir${i ? " alt" : ""}" title="${esc(d.plan || "")}"><b>${i ? "Sinon" : "Vise"} ${esc(d.name)}</b><span class="bar"><i style="width:${Math.max(4, pct(d.progress))}%"></i></span><span class="miss">${miss ? `il manque ${miss}` : "complète"}</span></div>`;
+  }).join(""));
 }
 
 // Synergies du board : ce que chaque carte porte, les duos et trios qui comptent
@@ -409,12 +428,14 @@ function renderSynergy(s, syn) {
   if (!on) return;
   const sorted = [...b.cards].sort((x, y) => y.share - x.share);
   const bars = sorted.map((c) => `<li><span class="nm">${esc(c.name)}</span><span class="bar"><i style="width:${Math.max(2, pct(c.share))}%"></i></span><b>${pct(c.share)} %</b></li>`).join("");
-  const combo = (x) => `<li class="${x.value >= 0 ? "up" : "down"}"><span>${esc(x.names.join(" + "))}</span><b>${x.value >= 0 ? "+" : "−"}${Math.abs(pct(x.value))} %</b></li>`;
+  const combo = (x) => `<li class="${x.value >= 0 ? "up" : "down"}"><span>${esc(x.names.join(" + "))}</span><b>${x.value >= 0 ? "+" : "−"}${Math.abs(pct(x.value))} pts</b></li>`;
   const duos = b.pairs.slice(0, 4).map(combo).join("");
   const trios = (b.trios || []).slice(0, 2).map(combo).join("");
   setHTML($("syn-cards"), bars);
   setHTML($("syn-combos"), duos + trios);
-  $("syn-sub").textContent = `${pct(b.synergy)} % de la force vient des cartes ensemble. Mesuré sur ${num(b.combats)} combats : chaque groupe de cartes du board contre tes prochains adversaires.`;
+  let sub = `Les textes de tes cartes valent ${pct(Math.max(0, b.effects))} points de victoire, dont ${pct(b.synergy)} % viennent de leurs effets combinés. Duos et trios : ce que leurs effets apportent ensemble, à stats égales.`;
+  if (b.handicap && Math.abs(b.handicap - 1) > 0.05) sub += ` Adversaires ajustés (stats ×${b.handicap.toFixed(2).replace(".", ",")}) pour que le combat soit disputé.`;
+  $("syn-sub").textContent = sub + ` ${num(b.combats)} combats.`;
 }
 
 function renderFight(s, fight, fighting) {

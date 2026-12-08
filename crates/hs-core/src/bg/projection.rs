@@ -47,6 +47,9 @@ pub struct Params {
     /// Par combat de série en cours (victoires +, défaites −), bornée à ±5
     #[serde(default)]
     pub streak: f64,
+    /// Par défaite subie depuis le début de la partie
+    #[serde(default)]
+    pub losses: f64,
     /// Écart type de ce qu'on ne peut pas savoir, et position des trois scénarios (en écarts types)
     pub sigma: f64,
     pub z: [f64; 3],
@@ -66,6 +69,7 @@ pub const PARAMS: Params = Params {
     triple: 0.067,
     bias: 0.037,
     streak: STREAK,
+    losses: 0.0,
     sigma: 0.6,
     z: [-1.2, 0.0, 1.2],
 };
@@ -89,6 +93,7 @@ impl Params {
             + self.tier * now.tier_rel
             + self.triple * now.trip_rel
             + self.streak * now.streak.clamp(-5, 5) as f64
+            + self.losses * now.losses as f64
     }
 }
 
@@ -223,6 +228,8 @@ pub struct Now {
     pub trip_rel: f64,
     /// Série en cours (victoires +, défaites −)
     pub streak: i64,
+    /// Défaites subies depuis le début de la partie
+    pub losses: i64,
 }
 
 impl Now {
@@ -249,6 +256,7 @@ impl Now {
             tier_rel: tier - mean(|x| x.tier as f64, tier),
             trip_rel: trip - mean(|x| x.triples as f64, trip),
             streak: h.streak as i64,
+            losses: h.losses as i64,
         }
     }
 }

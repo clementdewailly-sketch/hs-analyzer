@@ -1,0 +1,168 @@
+# Archétypes de la saison 15 (patch 37.2), d'après bg-lab.jp (pages « decks » et « tier-list »,
+# relevées le 08/12/2026). Noms anglais des cartes, rôle par ligne :
+#   core = pièce maîtresse, support = soutien important, optional = bonus, early = début de partie,
+#   spell = sort de taverne utile, minor / major = choix de la taverne distordue (tour 6 / tour 9).
+# Note de la communauté (sur 10) quand elle existe ; S > A > B > C.
+
+## Catacomb Crasher (Activate) | UNDEAD | S | 10.0
+core: Catacomb Crasher, Monstrous Macaw, Wintergrasp Ghoul, Scaretaker
+support: Titus Rivendare, Balinda Stonehearth
+optional: Saronite Colossus, Sprightly Scarab, Prosthetic Hand, Disguised Graverobber
+early: Saronite Colossus, Scaretaker
+spell: Unholy Ritual, Tomb Turning
+minor: Power of Clocksworth
+major: Timewarped Hawkstrider, Timewarped Wallow, Timewarped Murozond
+plan: Combattre avec le Colosse de saronite et le Gardien d'effroi en montant de niveau ; s'engager avec l'Ara monstrueux et la Goule de Joug-d'hiver, puis Titus Rivendare et le Fracasseur des catacombes au niveau 6.
+
+## Catacomb Crasher (Battlecry) | UNDEAD | A | 8.0
+core: Patrolling Gargoyle, Young Murk-Eye, Catacomb Crasher
+support: Monstrous Macaw, Brann Bronzebeard, Titus Rivendare, Balinda Stonehearth, Prosthetic Hand, Disguised Graverobber
+optional: Drakkari Enchanter, Wintergrasp Ghoul
+early: Saronite Colossus, Scaretaker
+spell: Unholy Ritual
+plan: Garder la Gargouille en patrouille, monter de niveau ; pivoter quand le Jeune Œil-de-Murk arrive, puis chercher le Fracasseur des catacombes.
+
+## Shackled Shade | UNDEAD | - | 6.0
+core: Shackled Shade, Scarlet Skull, Plaguerunner, Scaretaker, Graveyard Skulker
+support: Mummifier, Titus Rivendare, Forsaken Weaver
+early: Patrolling Gargoyle
+spell: Unholy Ritual
+minor: Timewarped Hag, Timewarped Pillager
+major: Timewarped Deathswarmer, Timewarped Anub'arak, Timewarped Wallow, Timewarped Huhuran
+plan: Des Morts-vivants à Râle d'agonie (Crâne écarlate, Coureur de peste) ; pivoter quand l'Ombre enchaînée arrive au niveau 5.
+
+## Desert Duelist | ELEMENTAL | - | 6.0
+core: Desert Duelist, Wave Watcher
+support: Drakkari Enchanter, Temple Keeper, Tsunami Surfer, Thunder Knight
+early: Driftaway Djinni, Effusive Dancer
+optional: Brann Bronzebeard, Young Murk-Eye, Wildfire Elemental, Apprentice of Sefin, Monstrous Macaw, Titus Rivendare
+spell: Command the Elements
+minor: Timewarped Outpourer, Timewarped Lubber, Timewarped Tipper
+major: Timewarped Thunder Knight, Timewarped Wallow, Timewarped Centurion
+plan: Djinn, Surfeuse de tsunami, Danseuse effusive et Gardien du temple au début ; Guetteur des vagues vers le niveau 5, Duelliste du désert au 6.
+
+## Bonus Keyword Quilboar | QUILBOAR | A | 8.6
+core: Voidtouched Geopriestess, Temple Keeper
+support: Earthsong Shaman, Efficient Engineer, Sanguine Refiner, Drakkari Enchanter, Fearless Foodie
+early: Redtusk Thornraiser, Hog Watcher
+optional: Tenacious Thorn-witch, Bonker, Bloodsnout Warlord
+minor: Power of Clocksworth, Timewarped Piper, Timewarped Scrapsmith, Timewarped Geomancer
+major: Timewarped Wallow, Timewarped Endurer, Timewarped Bandit, Timewarped Bonker
+plan: Construire autour de la Géoprêtresse touchée par le Vide et du Gardien du temple (niveau 4) ; s'engager quand on a les deux.
+
+## Voidtouched Geopriestess (Bristlethorn) | QUILBOAR | - | 6.0
+core: Voidtouched Geopriestess, Brutal Bristlethorn, Temple Keeper
+support: Sanguine Champion
+optional: Moon-Bacon Jazzer, Prickly Piper, Sanguine Refiner, Earthsong Shaman, Apprentice of Sefin
+minor: Timewarped Geomancer, Timewarped Piper, Timewarped Tipper
+major: Timewarped Flat Tusk, Timewarped Wallow, Timewarped Bandit
+plan: Monter de niveau en cherchant la Géoprêtresse ; s'engager au niveau 5 avec elle et un serviteur qui gagne des mots-clés.
+
+## Scaled Sovereign | DRAGON | B | 7.6
+core: Scaled Sovereign
+support: Twilight Traverser, Efficient Engineer, Drakkari Enchanter, Brann Bronzebeard, Red Chromadrake, Black Chromadrake
+optional: Draconic Warden, Deadly Spore, Mantid Queen, Leeroy the Reckless, Sin'dorei Straight Shot
+spell: Dragonstorm
+minor: Timewarped Vaelastrasz, Timewarped Traverser
+major: Timewarped Engineer, Timewarped Wallow
+plan: Monter de niveau en cherchant deux Arpenteurs du crépuscule et deux Ingénieurs efficaces ; s'engager quand le Souverain écailleux arrive.
+
+## Reverber Drake | DRAGON | C | 6.8
+core: Young Murk-Eye, Reverber Drake
+support: Black Chromadrake, Brann Bronzebeard, Drakkari Enchanter, Efficient Engineer
+optional: Twilight Traverser, Draconic Warden
+spell: Dragonstorm
+minor: Timewarped Reverber Drake, Timewarped Traverser, Timewarped Vaelastrasz
+major: Timewarped Mount, Timewarped Engineer, Timewarped Wallow
+plan: Monter en cherchant Ingénieur, Enchanteur et Brann ; pivoter quand le Jeune Œil-de-Murk arrive au niveau 6.
+
+## Kalecgos (Battlecry) | DRAGON | - | 6.0
+core: Kalecgos, Arcane Aspect, Brann Bronzebeard
+support: Twilight Traverser, Draconic Warden, Bronze Chromadrake, Green Chromadrake
+optional: Red Chromadrake, Black Chromadrake, Blue Chromadrake, Firescale Hoarder, Future Fighter, Young Murk-Eye
+early: Electric Synthesizer
+spell: Shiny Ring
+minor: Timewarped Traverser, Timewarped Greenskeeper
+major: Timewarped Murk-Eye, Timewarped Wallow, Timewarped Future Fighter
+plan: Des Dragons à Cri de guerre en montant ; pivoter quand Kalecgos arrive au niveau 5 avec un Arpenteur du crépuscule.
+
+## Shamanic Tidecaller | MURLOC | - | 6.0
+core: Shamanic Tidecaller, Bloodfin Scholar
+support: Bream Counter, Choral Mrrrglr
+optional: Ambitious Recruit, Deepwater Chieftain, Costume Enthusiast
+spell: Deepwater Clan
+minor: Timewarped Mycologist, Timewarped Murcules
+major: Timewarped Squallfin, Timewarped Wallow, Timewarped Astrogill
+plan: Niveaux et Murlocs au début ; pivoter avec l'Appeleuse de marée chamanique au niveau 5, un sort de bonus à gauche de la main.
+
+## Divine Shield Mechs | MECHANICAL | A | 8.0
+core: Light Generator, Surging Sanctifier, Balinda Stonehearth, Defense Mechanism, Hammer Hero
+support: Deflect-o-Bot, Scrap Scraper, Junk Jouster
+early: Bot Launcher
+spell: Sanctify
+minor: Timewarped Mecherel, Timewarped Copter
+major: Timewarped Sensei, Timewarped Wallow, Timewarped Sanctifier
+plan: Bonus de Bouclier divin et Magnétisme au début ; pivoter au niveau 4 avec le Héros au marteau, Mécanisme de défense au 5, s'engager au 6.
+
+## Self-Damage Spell Demons | DEMON | B | 7.9
+core: Batty Terrorguard, Dream Inquisitor, Sky Admiral Rogers, Proud Privateer, Ashen Corruptor
+early: Wrath Weaver, Soul Rewinder
+optional: Malchezaar, Prince of Dance, Imp-erial, Imposing Percussionist
+spell: Wealthy Bounty
+minor: Timewarped Kil'rek
+major: Timewarped Shadowdancer, Timewarped Imp-filtrator, Timewarped Wallow, Timewarped Terrorguard, Timewarped Archimonde, Timewarped Kil'jaeden, Timewarped Shivarra
+plan: Tisseuse de colère et Rembobineur d'âme au début ; pivoter au niveau 6 avec le Garde-terreur chauve-souris.
+
+## Tichondrius (Battlecry) | DEMON | C | 6.8
+core: Tichondrius, Wrath Weaver, Soul Rewinder, Malchezaar, Prince of Dance, Drakkari Enchanter, Brann Bronzebeard
+support: Imposing Percussionist
+optional: Imp-erial, Imp-lusionist, Pain Promoter
+spell: Methodical Madness
+minor: Timewarped Kil'rek
+major: Timewarped Mosher, Timewarped Wallow, Timewarped Archimonde
+plan: Tisseuse de colère, Rembobineur d'âme et Imp-érial au début ; pivoter quand Tichondrius arrive au niveau 6 ; garder 16 PV jusqu'aux 4 derniers.
+
+## Freedom Fighter | PIRATE | - | 6.0
+core: Freedom Fighter
+support: Crooked Banker, Hostile Haggler, Gunpowder Courier
+early: Cut-rate Crewman
+optional: Ruthless Pursuer, Lovesick Balladist, Ambitious Cannoneer
+minor: Timewarped Lubber, Timewarped Busker
+major: Timewarped Concierge, Timewarped Wallow, Timewarped Peggy
+plan: Pirates bon marché et sorts de taverne en montant ; s'engager quand le Combattant de la liberté arrive.
+
+## Ominous Ooze (Aberrations) | BEAST | A | 8.8
+core: Ominous Ooze, Monstrous Macaw, Titus Rivendare, Faceless Necromancer
+support: Shambling Shadowfiend, Mindbending Recruiter, Sprightly Scarab
+early: Sickly Ooze, Faceless Operative
+optional: Harbinger Aph'lass, Underrot Infestor, Tainted Tormentor, Merciless Warden, Brain Rotter
+minor: Power of Teron
+major: Timewarped Soldier, Timewarped Wallow, Timewarped K'Thir, Timewarped Converter, Timewarped Replicator
+plan: Le Ralliement de la Vase maladive pour des Vases croissantes, vendre l'Opérative sans visage ; s'engager avec l'Ara monstrueux et la Vase menaçante.
+
+## Goldrinn (Deathrattle) | BEAST | B | 7.7
+core: Goldrinn, the Great Wolf, Monstrous Macaw, Titus Rivendare, Banana Slamma
+support: Sprightly Scarab
+optional: Sewer Lord, Sewer Rat, U'cha the Mighty, Headhunter Gryphon
+spell: Eyes of the Earth Mother
+minor: Timewarped Cub
+major: Timewarped Cage Gnawer, Timewarped Wallow, Timewarped Goldrinn, Timewarped Hawkstrider
+plan: Ara monstrueux tôt en montant de niveau ; Titus Rivendare tôt ; pivoter quand Goldrinn arrive au niveau 6.
+
+## Timewarped Clan Trainer | ALL | S | 9.4
+core: Timewarped Clan Trainer
+optional: Sin'dorei Straight Shot, Leeroy the Reckless, Mantid Queen, Deadly Spore
+major: Timewarped Morchie, Timewarped Rite of Atrocity
+plan: Ne pas s'engager tôt ; prendre un Entraîneur de clan chronodistordu, pivoter avec deux sur le board, garder les serviteurs anti-scaling pour la fin.
+
+## Eclectic Musician | ALL | C | 6.8
+core: Eclectic Musician, Efficient Engineer, Drakkari Enchanter
+optional: Wildfire Elemental, Blade Collector, Jailbird Juggernaut, Defense Mechanism, Underrot Infestor, Sky Admiral Rogers, Proud Privateer
+minor: Timewarped Nalaa, Power of George
+major: Timewarped Chimera, Timewarped Mythrax, Timewarped Ball of Minions, Timewarped Wallow, Timewarped Phalanx, Timewarped Goldenizer
+plan: Niveau 5 pour le Musicien éclectique et l'Ingénieur efficace, puis l'Enchanteur drakkari ; des types tous différents sur le board.
+
+## Bloodfin Scholar (Handbuff) | ALL | C | 6.7
+core: Bloodfin Scholar
+support: Squirky, Drakkari Enchanter, Efficient Engineer
+plan: Pivoter quand l'Érudit nageoire-de-sang sort d'une découverte de niveau 5, avec assez de PV.

@@ -50,9 +50,12 @@ fn main() {
                 if let Some(a) = eng.payload().advice.iter().find(|a| a.key == "synergy" && a.ts != last_syn) {
                     last_syn = a.ts;
                     let b = &a.data["board"];
-                    println!("  [Synergies T{}] {} | force {:.0} %, synergie x{:.1}, {} combats, {:.0} ms", b["turn"], a.text, b["value"].as_f64().unwrap_or(0.0) * 100.0, b["synergy"].as_f64().unwrap_or(0.0), b["combats"], b["micros"].as_f64().unwrap_or(0.0) / 1000.0);
-                    let c: Vec<String> = b["cards"].as_array().into_iter().flatten().map(|c| format!("{} {:+.0}", c["name"].as_str().unwrap_or(""), c["share"].as_f64().unwrap_or(0.0) * 100.0)).collect();
+                    println!("  [Synergies T{}] {} | victoire {:.0} %, handicap x{:.2}, effets {:+.0}, synergie {:.0} %, {} combats, {:.0} ms", b["turn"], a.text, b["value"].as_f64().unwrap_or(0.0) * 100.0, b["handicap"].as_f64().unwrap_or(1.0), b["effects"].as_f64().unwrap_or(0.0) * 100.0, b["synergy"].as_f64().unwrap_or(0.0) * 100.0, b["combats"], b["micros"].as_f64().unwrap_or(0.0) / 1000.0);
+                    let c: Vec<String> = b["cards"].as_array().into_iter().flatten().map(|c| format!("{} {:+.0}/txt {:+.0}", c["name"].as_str().unwrap_or(""), c["share"].as_f64().unwrap_or(0.0) * 100.0, c["effect"].as_f64().unwrap_or(0.0) * 100.0)).collect();
                     println!("      utilité : {}", c.join(" | "));
+                    for o in b["offers"].as_array().into_iter().flatten() {
+                        println!("      offre {} : texte {:+.0} pts{}", o["name"].as_str().unwrap_or(""), o["effect"].as_f64().unwrap_or(0.0) * 100.0, o["partner"].as_array().map_or(String::new(), |p| format!(" (avec {} {:+.0})", p[0].as_str().unwrap_or(""), p[1].as_f64().unwrap_or(0.0) * 100.0)));
+                    }
                     for p in b["pairs"].as_array().into_iter().flatten().chain(b["trios"].as_array().into_iter().flatten()) {
                         println!("      {} : {:+.1}", p["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap_or("")).collect::<Vec<_>>().join(" + "), p["value"].as_f64().unwrap_or(0.0) * 100.0);
                     }
@@ -67,7 +70,13 @@ fn main() {
                             let r = &a.data["rec"];
                             println!("  [{}] {} | {} plans eval, {} combats, {:.0} ms", a.title, a.text, r["alternatives"].as_array().map_or(0, |v| v.len()), r["combats"], r["micros"].as_f64().unwrap_or(0.0) / 1000.0);
                             for o in r["offers"].as_array().into_iter().flatten() {
-                                println!("      {:<28} delta {:+6.2}  win {:+5.0}%{}{}", o["name"].as_str().unwrap_or(""), o["delta"].as_f64().unwrap_or(0.0), o["win_delta"].as_f64().unwrap_or(0.0) * 100.0, if o["triple"].as_bool() == Some(true) { " TRIPLE" } else { "" }, if o["in_best"].as_bool() == Some(true) { " *" } else { "" });
+                                println!("      {:<28} delta {:+6.2}  win {:+5.0}%  compo {:+5.2} {}{}{}", o["name"].as_str().unwrap_or(""), o["delta"].as_f64().unwrap_or(0.0), o["win_delta"].as_f64().unwrap_or(0.0) * 100.0, o["arch"].as_f64().unwrap_or(0.0), o["comp"].as_str().unwrap_or(""), if o["triple"].as_bool() == Some(true) { " TRIPLE" } else { "" }, if o["in_best"].as_bool() == Some(true) { " *" } else { "" });
+                            }
+                            for d in r["best"]["directions"].as_array().into_iter().flatten() {
+                                println!("      -> {} (avancement {:.1}, {:.0} %) a {:?} manque {:?}", d["name"].as_str().unwrap_or(""), d["fit"].as_f64().unwrap_or(0.0), d["progress"].as_f64().unwrap_or(0.0) * 100.0, d["have"], d["missing"].as_array().map(|m| m.iter().take(4).map(|x| x[0].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()));
+                            }
+                            if !r["shop"].is_null() {
+                                println!("      TAVERNE : {} ({}) maintenant {:.2} relance {:.2} pièce {:.0}%", r["shop"]["kind"], r["shop"]["why"], r["shop"]["now"].as_f64().unwrap_or(0.0), r["shop"]["reroll"].as_f64().unwrap_or(0.0), r["shop"]["p_piece"].as_f64().unwrap_or(0.0) * 100.0);
                             }
                             if let Ok(dump) = std::env::var("DUMP") {
                                 // DUMP=<tour>:<fichier> : payload complet pour tester l'interface

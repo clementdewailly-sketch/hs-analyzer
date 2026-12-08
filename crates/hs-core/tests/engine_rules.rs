@@ -629,3 +629,26 @@ fn brukan_water_shields_and_taunts_the_rightmost() {
     assert!(last.divine_shield && last.taunt);
     assert!(!c.boards[0][0].taunt);
 }
+
+#[test]
+fn timewarped_hyena_and_cage_gnawer_grow_the_beasts() {
+    let fx = Effects::new();
+    let mut rng = SmallRng::seed_from_u64(1);
+    let hyena = card(&fx, "BG34_Giant_581");
+    let me = side(vec![hyena.clone(), hyena, card(&fx, "BG37_Giant_303")], 5);
+    let mut c = Combat::new(&me, &side(vec![m(0, 30)], 1), &fx, &mut rng, 0);
+    let (a0, h0) = (c.boards[0][0].atk, c.boards[0][0].hp);
+    let dead = c.boards[0][1].clone();
+    hs_core::sim::effects::on_friendly_death(&mut c, 0, &dead);
+    assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (a0 + 2, h0 + 3));
+    // Une autre Bête attaque : Bénédiction de Goldrinn (+1/+1 aux Bêtes, pour la partie)
+    let (g0, uid) = (c.boards[0][2].atk, c.boards[0][0].uid);
+    let t = c.boards[1][0].uid;
+    hs_core::sim::effects::on_friendly_attack(&mut c, 0, uid, t);
+    assert_eq!(c.boards[0][2].atk, g0 + 1);
+    assert_eq!(c.boards[0][0].atk, a0 + 3);
+    // Le Rongeur qui attaque lui-même ne se déclenche pas
+    let me_uid = c.boards[0][2].uid;
+    hs_core::sim::effects::on_friendly_attack(&mut c, 0, me_uid, t);
+    assert_eq!(c.boards[0][2].atk, g0 + 1);
+}

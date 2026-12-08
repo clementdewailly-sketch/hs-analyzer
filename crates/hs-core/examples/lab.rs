@@ -350,9 +350,16 @@ fn guided(a: &[String]) {
     let games: u64 = a[2].parse().unwrap();
     let cfg: Config = serde_json::from_str(&std::fs::read_to_string(format!("{}/config.json", a[1])).unwrap()).unwrap();
     let t0 = std::time::Instant::now();
-    for with in [false, true] {
+    // ARCH=0,1 : joueur guidé, en faisant varier le poids des compositions dans ses conseils
+    let arch: Vec<f64> = std::env::var("ARCH").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+    let runs: Vec<(bool, f64)> = if arch.is_empty() { vec![(false, 1.0), (true, 1.0)] } else { arch.iter().map(|&k| (true, k)).collect() };
+    for (with, k) in runs {
         let mut arena = arena(cfg.clone(), &pool, &fx);
         arena.guided = with.then_some(0);
+        arena.archetype = k;
+        if !arch.is_empty() {
+            print!("[compositions x{k}] ");
+        }
         let (mut place, mut top4, mut win) = (0.0, 0, 0);
         let mut by_round = [(0.0, 0.0, 0.0, 0); 13];
         for g in 0..games {

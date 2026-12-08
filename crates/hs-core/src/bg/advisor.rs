@@ -18,6 +18,7 @@ use rand::rngs::SmallRng;
 use rand::SeedableRng;
 use serde::Serialize;
 
+use crate::bg::archetypes;
 use crate::bg::pool::{within, Odds, Pool};
 use crate::bg::MinionView;
 use crate::sim::engine::worker_threads;
@@ -65,7 +66,14 @@ pub struct RecruitInput {
     /// Prime par lien de synergie (équivalent PV). 0 en partie : seul le spécialiste des
     /// synergies en essaie d'autres au labo.
     pub synergy: f64,
+    /// Poids de la direction de composition (archétypes de la saison) ; `ARCHETYPE` en partie,
+    /// 0 pour l'ignorer
+    pub archetype: f64,
 }
+
+/// Poids des compositions en partie. Labo guidé, 100 parties chacun (08/12/2026) : ×0 4,14e,
+/// ×0,4 4,04e, ×1 4,18e (plus de 1res places mais moins de top 4) : à mi-chemin.
+pub const ARCHETYPE: f64 = 0.5;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Step {
@@ -92,6 +100,9 @@ pub struct PlanEval {
     /// Synergies du board obtenu : « carte (serviteurs liés) »
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub synergies: Vec<String>,
+    /// Compositions vers lesquelles va le board obtenu (meilleur plan seulement)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub directions: Vec<crate::bg::archetypes::Direction>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -106,6 +117,10 @@ pub struct OfferEval {
     pub triple: bool,
     pub pair: bool,
     pub in_best: bool,
+    /// Ce qu'elle apporte à la composition en cours (équivalent PV), et laquelle
+    pub arch: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comp: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -130,6 +145,21 @@ pub struct Recommendation {
     pub synthetic: bool,
     pub combats: u32,
     pub micros: u64,
+    /// Relancer la taverne ou la geler, et pourquoi
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shop: Option<ShopAction>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ShopAction {
+    /// « reroll » ou « freeze »
+    pub kind: &'static str,
+    pub why: String,
+    /// Valeur rapide de la meilleure carte restante, et moyenne de la meilleure après une relance
+    pub now: f64,
+    pub reroll: f64,
+    /// Chance de voir, après une relance, une pièce d'une composition en cours
+    pub p_piece: f64,
 }
 
 /// Niveau de taverne « de référence » au tour donné.
@@ -406,6 +436,7 @@ fn evaluate(c: &Ctx, p: &Plan, runs: u32) -> PlanEval {
         upgrade: p.upgrade,
         runs: runs * c.opps.len() as u32,
         synergies: synergy_links(&p.board).iter().map(|(i, n)| format!("{} ({n})", p.board[*i].name)).collect(),
+        directions: Vec::new(),
     }
 }
 
@@ -439,6 +470,34 @@ pub fn evaluate_board(inp: &RecruitInput, board: &[MinionView], tier: i32, pool:
 }
 
 /// Ce que le plan rapporte pour les tours suivants (en équivalent PV).
+/// Identifiant de base d'une carte (sans la marque de la version dorée).
+fn base_of(id: &str) -> &str {
+    id.strip_suffix("_G").unwrap_or(id)
+}
+
+/// Les cartes qu'on a (board et main), en identifiants de base.
+fn held(inp: &RecruitInput) -> Vec<&str> {
+    inp.board.iter().chain(&inp.hand).map(|m| base_of(&m.card_id)).collect()
+}
+
+/// Valeur rapide d'une carte pour ce board, sans combat : direction de composition, copies
+/// (paire, triple), stats et type partagé. Sert à comparer la taverne à une relance.
+fn quick_value(inp: &RecruitInput, id: &str, tier: i32, atk: i32, hp: i32, races: u16) -> f64 {
+    let now = held(inp);
+    let base = base_of(id);
+    let mut with = now.clone();
+    with.push(base);
+    let arch = inp.archetype * (archetypes::value(&with, inp.lobby, inp.turn) - archetypes::value(&now, inp.lobby, inp.turn));
+    let copies = now.iter().filter(|b| **b == base).count();
+    let dup = match copies {
+        0 => 0.0,
+        1 => 0.8,
+        _ => 4.0 + tier as f64,
+    };
+    let same = inp.board.iter().filter(|m| crate::sim::engine::race_bits(&m.races) & races & !(1 << 11) != 0).count().min(4) as f64;
+    arch + dup + 0.03 * (atk + hp) as f64 + 0.15 * same
+}
+
 fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     let mut v = 0.0;
     if inp.synergy > 0.0 {
@@ -460,6 +519,12 @@ fn future_value(inp: &RecruitInput, p: &Plan) -> f64 {
     }
     v += p.triples as f64 * (4.0 + inp.tier as f64);
     v += p.new_pairs as f64 * 0.8;
+    // Direction de composition : ce que le plan rapproche (ou éloigne) d'un archétype de la saison
+    if inp.archetype > 0.0 {
+        let now = held(inp);
+        let after: Vec<&str> = p.board.iter().map(|u| u.base.as_str()).chain(p.hand_left.iter().map(|m| base_of(&m.card_id))).collect();
+        v += inp.archetype * (archetypes::value(&after, inp.lobby, inp.turn) - archetypes::value(&now, inp.lobby, inp.turn));
+    }
     v += tavern_effects(&p.board);
     // Des stats gardées servent aussi aux combats suivants.
     v += p.board.iter().map(|u| (u.m.atk + u.m.hp) as f64).sum::<f64>() * 0.05;
@@ -625,6 +690,12 @@ pub fn advise(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Recommendation {
         best.gold_left -= sp.cost;
         best.steps.push(Step { kind: "spell", name: sp.name.clone(), card_id: sp.card_id.clone() });
     }
+    let final_bases: Vec<&str> = plans[best_i].board.iter().map(|u| u.base.as_str()).chain(plans[best_i].hand_left.iter().map(|m| base_of(&m.card_id))).collect();
+    best.directions = archetypes::directions(&final_bases, inp.lobby, 2);
+    let shop = shop_action(inp, pool, &plans[best_i], best.gold_left);
+    if let Some(a) = &shop {
+        best.steps.push(Step { kind: a.kind, name: a.why.clone(), card_id: String::new() });
+    }
     Recommendation {
         turn: inp.turn,
         best,
@@ -636,7 +707,54 @@ pub fn advise(inp: &RecruitInput, pool: &Pool, fx: &Effects) -> Recommendation {
         synthetic,
         combats,
         micros: t0.elapsed().as_micros() as u64,
+        shop,
     }
+}
+
+/// Relancer ou geler. On compare la meilleure carte qui reste en taverne après le plan (valeur
+/// rapide : composition, copies, stats, type) à ce que donne une relance, en moyenne sur des
+/// tavernes tirées dans le pool restant. Relance si elle rapporte nettement plus et qu'il reste
+/// de quoi acheter derrière ; gel si la carte qui reste vaut nettement plus qu'une relance mais
+/// qu'on ne peut plus la prendre ce tour.
+fn shop_action(inp: &RecruitInput, pool: &Pool, best: &Plan, gold_left: i64) -> Option<ShopAction> {
+    if pool.is_empty() || inp.reroll_cost <= 0 {
+        return None;
+    }
+    let left: Vec<&MinionView> = inp.offers.iter().enumerate().filter(|(i, _)| best.buys & (1 << i) == 0).map(|(_, v)| v).collect();
+    let q = |v: &MinionView| quick_value(inp, &v.card_id, v.tier, v.atk, v.hp, crate::sim::engine::race_bits(&v.races));
+    let (now, now_name) = left.iter().map(|v| (q(v), v.name.clone())).fold((0.0, String::new()), |a, b| if b.0 > a.0 { b } else { a });
+    let odds = Odds::new(pool, inp.lobby, &inp.taken);
+    let mut rng = SmallRng::seed_from_u64(0x5e1f + inp.turn as u64);
+    let (mut sum, mut hits) = (0.0, 0);
+    const N: usize = 60;
+    let pieces = held(inp);
+    for _ in 0..N {
+        let shop = odds.sample_shop(inp.tier, &mut rng);
+        let best = shop.iter().map(|c| quick_value(inp, &c.id, c.tier, c.atk, c.hp, c.races)).fold(0.0, f64::max);
+        sum += best;
+        if shop.iter().any(|c| {
+            let mut w = pieces.clone();
+            w.push(&c.id);
+            archetypes::value(&w, inp.lobby, inp.turn) - archetypes::value(&pieces, inp.lobby, inp.turn) > 1.0
+        }) {
+            hits += 1;
+        }
+    }
+    let reroll = sum / N as f64;
+    let p_piece = hits as f64 / N as f64;
+    let room = inp.board.len() + inp.hand.len() < 17;
+    if gold_left >= inp.reroll_cost + 3 && room && reroll > now + 0.4 {
+        let why = if p_piece >= 0.2 {
+            format!("la taverne n'a plus rien d'utile ; une relance montre une pièce de ta compo {} fois sur 10", (p_piece * 10.0).round())
+        } else {
+            "la taverne n'a plus rien d'utile pour ton board".to_string()
+        };
+        return Some(ShopAction { kind: "reroll", why, now, reroll, p_piece });
+    }
+    if gold_left < 3 && now > reroll + 0.8 {
+        return Some(ShopAction { kind: "freeze", why: format!("{now_name} vaut plus qu'une relance : garde-le pour le prochain tour"), now, reroll, p_piece });
+    }
+    None
 }
 
 /// Le sort de taverne le plus utile qu'on peut se payer avec l'or restant.
@@ -824,7 +942,13 @@ fn offer_evals(inp: &RecruitInput, plans: &[Plan], best_i: usize, baseline_i: us
             let best_without = plans.iter().filter(|p| p.buys & bit == 0).map(|p| p.eval.score).fold(f64::NEG_INFINITY, f64::max);
             let alone = plans.iter().find(|p| !p.upgrade && p.buys == bit);
             let v = &inp.offers[i];
+            let now = held(inp);
+            let mut with = now.clone();
+            with.push(base_of(&v.card_id));
+            let arch = inp.archetype * (archetypes::value(&with, inp.lobby, inp.turn) - archetypes::value(&now, inp.lobby, inp.turn));
             OfferEval {
+                arch,
+                comp: (arch > 0.05).then(|| archetypes::role_of(base_of(&v.card_id), &now, inp.lobby)).flatten(),
                 index: i,
                 card_id: v.card_id.clone(),
                 name: v.name.clone(),

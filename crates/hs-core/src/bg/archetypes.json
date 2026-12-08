@@ -1,0 +1,1638 @@
+[
+ {
+  "name": "Catacomb Crasher (Activate)",
+  "race": "UNDEAD",
+  "rating": 1.0,
+  "score": 10.0,
+  "cards": [
+   {
+    "id": "BG30_129",
+    "role": "core",
+    "name": "Fracasseur des catacombes"
+   },
+   {
+    "id": "BGS_078",
+    "role": "core",
+    "name": "Ara monstrueux"
+   },
+   {
+    "id": "BG34_694",
+    "role": "core",
+    "name": "Goule de Joug-d’Hiver"
+   },
+   {
+    "id": "BG37_871",
+    "role": "core",
+    "name": "Gardeffroi"
+   },
+   {
+    "id": "BG25_354",
+    "role": "support",
+    "name": "Titus Vaillefendre"
+   },
+   {
+    "id": "BG35_883",
+    "role": "support",
+    "name": "Balinda Gîtepierre"
+   },
+   {
+    "id": "BG37_039",
+    "role": "optional",
+    "name": "Colosse de saronite"
+   },
+   {
+    "id": "BG27_084",
+    "role": "optional",
+    "name": "Scarabée alerte"
+   },
+   {
+    "id": "BG_DEEP_015",
+    "role": "optional",
+    "name": "Prothèse de main"
+   },
+   {
+    "id": "BG28_303",
+    "role": "optional",
+    "name": "Pilleur de tombes déguisé"
+   },
+   {
+    "id": "BG37_039",
+    "role": "early",
+    "name": "Colosse de saronite"
+   },
+   {
+    "id": "BG37_871",
+    "role": "early",
+    "name": "Gardeffroi"
+   },
+   {
+    "id": "BG37_900",
+    "role": "spell",
+    "name": "Rituel impie"
+   },
+   {
+    "id": "BG34_888",
+    "role": "spell",
+    "name": "Retournement de tombe"
+   },
+   {
+    "id": "BG37_HeroPowerSpell_001",
+    "role": "minor",
+    "name": "Pouvoir de M. Lapendule"
+   },
+   {
+    "id": "BG34_Giant_370",
+    "role": "major",
+    "name": "Faucon-pérégrin chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_893",
+    "role": "major",
+    "name": "Murozond chronodistordu"
+   }
+  ],
+  "plan": "Combattre avec le Colosse de saronite et le Gardien d'effroi en montant de niveau ; s'engager avec l'Ara monstrueux et la Goule de Joug-d'hiver, puis Titus Rivendare et le Fracasseur des catacombes au niveau 6."
+ },
+ {
+  "name": "Catacomb Crasher (Battlecry)",
+  "race": "UNDEAD",
+  "rating": 0.85,
+  "score": 8.0,
+  "cards": [
+   {
+    "id": "BG37_041",
+    "role": "core",
+    "name": "Gargouille en patrouille"
+   },
+   {
+    "id": "BG22_403",
+    "role": "core",
+    "name": "Jeune Troublœil"
+   },
+   {
+    "id": "BG30_129",
+    "role": "core",
+    "name": "Fracasseur des catacombes"
+   },
+   {
+    "id": "BGS_078",
+    "role": "support",
+    "name": "Ara monstrueux"
+   },
+   {
+    "id": "BG_LOE_077",
+    "role": "support",
+    "name": "Brann Barbe-de-Bronze"
+   },
+   {
+    "id": "BG25_354",
+    "role": "support",
+    "name": "Titus Vaillefendre"
+   },
+   {
+    "id": "BG35_883",
+    "role": "support",
+    "name": "Balinda Gîtepierre"
+   },
+   {
+    "id": "BG_DEEP_015",
+    "role": "support",
+    "name": "Prothèse de main"
+   },
+   {
+    "id": "BG28_303",
+    "role": "support",
+    "name": "Pilleur de tombes déguisé"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "optional",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BG34_694",
+    "role": "optional",
+    "name": "Goule de Joug-d’Hiver"
+   },
+   {
+    "id": "BG37_039",
+    "role": "early",
+    "name": "Colosse de saronite"
+   },
+   {
+    "id": "BG37_871",
+    "role": "early",
+    "name": "Gardeffroi"
+   },
+   {
+    "id": "BG37_900",
+    "role": "spell",
+    "name": "Rituel impie"
+   }
+  ],
+  "plan": "Garder la Gargouille en patrouille, monter de niveau ; pivoter quand le Jeune Œil-de-Murk arrive, puis chercher le Fracasseur des catacombes."
+ },
+ {
+  "name": "Shackled Shade",
+  "race": "UNDEAD",
+  "rating": 0.6,
+  "score": 6.0,
+  "cards": [
+   {
+    "id": "BG37_876",
+    "role": "core",
+    "name": "Ombre enchaînée"
+   },
+   {
+    "id": "BG25_022",
+    "role": "core",
+    "name": "Crâne écarlate"
+   },
+   {
+    "id": "BG34_690",
+    "role": "core",
+    "name": "Passeur de peste"
+   },
+   {
+    "id": "BG37_871",
+    "role": "core",
+    "name": "Gardeffroi"
+   },
+   {
+    "id": "BG37_870",
+    "role": "core",
+    "name": "Rôdeur des cimetières"
+   },
+   {
+    "id": "BG28_309",
+    "role": "support",
+    "name": "Momification"
+   },
+   {
+    "id": "BG25_354",
+    "role": "support",
+    "name": "Titus Vaillefendre"
+   },
+   {
+    "id": "BG34_692",
+    "role": "support",
+    "name": "Tisserande réprouvée"
+   },
+   {
+    "id": "BG37_041",
+    "role": "early",
+    "name": "Gargouille en patrouille"
+   },
+   {
+    "id": "BG37_900",
+    "role": "spell",
+    "name": "Rituel impie"
+   },
+   {
+    "id": "BG34_Giant_342",
+    "role": "minor",
+    "name": "Mégère chronodistordue"
+   },
+   {
+    "id": "BG34_Giant_204",
+    "role": "minor",
+    "name": "Pilleur chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_081",
+    "role": "major",
+    "name": "Grouillant chronodistordu"
+   },
+   {
+    "id": "BG34_PreMadeChamp_083",
+    "role": "major",
+    "name": "Anub’arak chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_500",
+    "role": "major",
+    "name": "Huhuran chronodistordue"
+   }
+  ],
+  "plan": "Des Morts-vivants à Râle d'agonie (Crâne écarlate, Coureur de peste) ; pivoter quand l'Ombre enchaînée arrive au niveau 5."
+ },
+ {
+  "name": "Desert Duelist",
+  "race": "ELEMENTAL",
+  "rating": 0.6,
+  "score": 6.0,
+  "cards": [
+   {
+    "id": "BG37_888",
+    "role": "core",
+    "name": "Duelliste du désert"
+   },
+   {
+    "id": "BG37_883",
+    "role": "core",
+    "name": "Guetteuse de vagues"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "support",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BG37_312",
+    "role": "support",
+    "name": "Gardien du temple"
+   },
+   {
+    "id": "BG37_015",
+    "role": "support",
+    "name": "Surfeuse de tsunami"
+   },
+   {
+    "id": "BG37_013",
+    "role": "support",
+    "name": "Chevalier du tonnerre"
+   },
+   {
+    "id": "BG37_887",
+    "role": "early",
+    "name": "Djinn virevoltant"
+   },
+   {
+    "id": "BG37_016",
+    "role": "early",
+    "name": "Danseuse flamboyante"
+   },
+   {
+    "id": "BG_LOE_077",
+    "role": "optional",
+    "name": "Brann Barbe-de-Bronze"
+   },
+   {
+    "id": "BG22_403",
+    "role": "optional",
+    "name": "Jeune Troublœil"
+   },
+   {
+    "id": "BGS_126",
+    "role": "optional",
+    "name": "Élémentaire du feu de brousse"
+   },
+   {
+    "id": "BG32_332",
+    "role": "optional",
+    "name": "Disciple de Sefin"
+   },
+   {
+    "id": "BGS_078",
+    "role": "optional",
+    "name": "Ara monstrueux"
+   },
+   {
+    "id": "BG25_354",
+    "role": "optional",
+    "name": "Titus Vaillefendre"
+   },
+   {
+    "id": "BG37_894",
+    "role": "spell",
+    "name": "Commander aux éléments"
+   },
+   {
+    "id": "BG37_Giant_835",
+    "role": "minor",
+    "name": "Effusion chronodistordue"
+   },
+   {
+    "id": "BG34_Giant_066",
+    "role": "minor",
+    "name": "Pirate chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_604",
+    "role": "minor",
+    "name": "Cliente chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_830",
+    "role": "major",
+    "name": "Chevalier chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG34_PreMadeChamp_200",
+    "role": "major",
+    "name": "Centurion chronodistordu"
+   }
+  ],
+  "plan": "Djinn, Surfeuse de tsunami, Danseuse effusive et Gardien du temple au début ; Guetteur des vagues vers le niveau 5, Duelliste du désert au 6."
+ },
+ {
+  "name": "Bonus Keyword Quilboar",
+  "race": "QUILBOAR",
+  "rating": 0.85,
+  "score": 8.6,
+  "cards": [
+   {
+    "id": "BG37_034",
+    "role": "core",
+    "name": "Géoprêtresse ténébreuse"
+   },
+   {
+    "id": "BG37_312",
+    "role": "core",
+    "name": "Gardien du temple"
+   },
+   {
+    "id": "BG35_431",
+    "role": "support",
+    "name": "Chaman chanteterre"
+   },
+   {
+    "id": "BG31_301",
+    "role": "support",
+    "name": "Ingénieur efficace"
+   },
+   {
+    "id": "BG33_885",
+    "role": "support",
+    "name": "Raffineur sanguin"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "support",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BG30_123",
+    "role": "support",
+    "name": "Alimentation audacieuse"
+   },
+   {
+    "id": "BG35_433",
+    "role": "early",
+    "name": "Roncicultrice rougebroche"
+   },
+   {
+    "id": "BG33_888",
+    "role": "early",
+    "name": "Gardienne de porcs"
+   },
+   {
+    "id": "BG37_037",
+    "role": "optional",
+    "name": "Sorcépine tenace"
+   },
+   {
+    "id": "BG20_104",
+    "role": "optional",
+    "name": "Cogneur"
+   },
+   {
+    "id": "BG33_884",
+    "role": "optional",
+    "name": "Seigneur de guerre groin-sanguin"
+   },
+   {
+    "id": "BG37_HeroPowerSpell_001",
+    "role": "minor",
+    "name": "Pouvoir de M. Lapendule"
+   },
+   {
+    "id": "BG34_Giant_069",
+    "role": "minor",
+    "name": "Sonneur chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_816",
+    "role": "minor",
+    "name": "Forgeronne chronodistordue"
+   },
+   {
+    "id": "BG34_Giant_305",
+    "role": "minor",
+    "name": "Géomancienne chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_811",
+    "role": "major",
+    "name": "Résilient chronodistordu"
+   },
+   {
+    "id": "BG34_PreMadeChamp_078",
+    "role": "major",
+    "name": "Bandit chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_102",
+    "role": "major",
+    "name": "Cogneur chronodistordu"
+   }
+  ],
+  "plan": "Construire autour de la Géoprêtresse touchée par le Vide et du Gardien du temple (niveau 4) ; s'engager quand on a les deux."
+ },
+ {
+  "name": "Voidtouched Geopriestess (Bristlethorn)",
+  "race": "QUILBOAR",
+  "rating": 0.6,
+  "score": 6.0,
+  "cards": [
+   {
+    "id": "BG37_034",
+    "role": "core",
+    "name": "Géoprêtresse ténébreuse"
+   },
+   {
+    "id": "BG37_038",
+    "role": "core",
+    "name": "Brute épine-hirsute"
+   },
+   {
+    "id": "BG37_312",
+    "role": "core",
+    "name": "Gardien du temple"
+   },
+   {
+    "id": "BG23_017",
+    "role": "support",
+    "name": "Championne sanguine"
+   },
+   {
+    "id": "BG26_159",
+    "role": "optional",
+    "name": "Saxophoniste hérissé"
+   },
+   {
+    "id": "BG26_160",
+    "role": "optional",
+    "name": "Sonneur épineux"
+   },
+   {
+    "id": "BG33_885",
+    "role": "optional",
+    "name": "Raffineur sanguin"
+   },
+   {
+    "id": "BG35_431",
+    "role": "optional",
+    "name": "Chaman chanteterre"
+   },
+   {
+    "id": "BG32_332",
+    "role": "optional",
+    "name": "Disciple de Sefin"
+   },
+   {
+    "id": "BG34_Giant_305",
+    "role": "minor",
+    "name": "Géomancienne chronodistordue"
+   },
+   {
+    "id": "BG34_Giant_069",
+    "role": "minor",
+    "name": "Sonneur chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_604",
+    "role": "minor",
+    "name": "Cliente chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_810",
+    "role": "major",
+    "name": "Plate-Défense chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG34_PreMadeChamp_078",
+    "role": "major",
+    "name": "Bandit chronodistordu"
+   }
+  ],
+  "plan": "Monter de niveau en cherchant la Géoprêtresse ; s'engager au niveau 5 avec elle et un serviteur qui gagne des mots-clés."
+ },
+ {
+  "name": "Scaled Sovereign",
+  "race": "DRAGON",
+  "rating": 0.7,
+  "score": 7.6,
+  "cards": [
+   {
+    "id": "BG37_011",
+    "role": "core",
+    "name": "Souverain écailleux"
+   },
+   {
+    "id": "BG37_012",
+    "role": "support",
+    "name": "Voyageuse du Crépuscule"
+   },
+   {
+    "id": "BG31_301",
+    "role": "support",
+    "name": "Ingénieur efficace"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "support",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BG_LOE_077",
+    "role": "support",
+    "name": "Brann Barbe-de-Bronze"
+   },
+   {
+    "id": "BG34_638t",
+    "role": "support",
+    "name": "Chromadrake rouge"
+   },
+   {
+    "id": "BG34_635t",
+    "role": "support",
+    "name": "Chromadrake noir"
+   },
+   {
+    "id": "BG34_633",
+    "role": "optional",
+    "name": "Garde draconique"
+   },
+   {
+    "id": "BGS_131",
+    "role": "optional",
+    "name": "Spore mortelle"
+   },
+   {
+    "id": "BG22_402",
+    "role": "optional",
+    "name": "Reine mantide"
+   },
+   {
+    "id": "BG23_318",
+    "role": "optional",
+    "name": "Leeroy le Téméraire"
+   },
+   {
+    "id": "BG25_016",
+    "role": "optional",
+    "name": "Tir précis de Sin’dorei"
+   },
+   {
+    "id": "BG37_311",
+    "role": "spell",
+    "name": "Déluge de dragons"
+   },
+   {
+    "id": "BG34_Giant_585",
+    "role": "minor",
+    "name": "Vaelastrasz chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_307",
+    "role": "minor",
+    "name": "Voyageuse chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_401",
+    "role": "major",
+    "name": "Ingénieur chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   }
+  ],
+  "plan": "Monter de niveau en cherchant deux Arpenteurs du crépuscule et deux Ingénieurs efficaces ; s'engager quand le Souverain écailleux arrive."
+ },
+ {
+  "name": "Reverber Drake",
+  "race": "DRAGON",
+  "rating": 0.55,
+  "score": 6.8,
+  "cards": [
+   {
+    "id": "BG22_403",
+    "role": "core",
+    "name": "Jeune Troublœil"
+   },
+   {
+    "id": "BG31_300",
+    "role": "core",
+    "name": "Drake à réverbération"
+   },
+   {
+    "id": "BG34_635t",
+    "role": "support",
+    "name": "Chromadrake noir"
+   },
+   {
+    "id": "BG_LOE_077",
+    "role": "support",
+    "name": "Brann Barbe-de-Bronze"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "support",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BG31_301",
+    "role": "support",
+    "name": "Ingénieur efficace"
+   },
+   {
+    "id": "BG37_012",
+    "role": "optional",
+    "name": "Voyageuse du Crépuscule"
+   },
+   {
+    "id": "BG34_633",
+    "role": "optional",
+    "name": "Garde draconique"
+   },
+   {
+    "id": "BG37_311",
+    "role": "spell",
+    "name": "Déluge de dragons"
+   },
+   {
+    "id": "BG37_Giant_306",
+    "role": "minor",
+    "name": "Réverbérateur chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_307",
+    "role": "minor",
+    "name": "Voyageuse chronodistordue"
+   },
+   {
+    "id": "BG34_Giant_585",
+    "role": "minor",
+    "name": "Vaelastrasz chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_400",
+    "role": "major",
+    "name": "Monture chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_401",
+    "role": "major",
+    "name": "Ingénieur chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   }
+  ],
+  "plan": "Monter en cherchant Ingénieur, Enchanteur et Brann ; pivoter quand le Jeune Œil-de-Murk arrive au niveau 6."
+ },
+ {
+  "name": "Kalecgos (Battlecry)",
+  "race": "DRAGON",
+  "rating": 0.6,
+  "score": 6.0,
+  "cards": [
+   {
+    "id": "BGS_041",
+    "role": "core",
+    "name": "Kalecgos, Aspect des Arcanes"
+   },
+   {
+    "id": "BG_LOE_077",
+    "role": "core",
+    "name": "Brann Barbe-de-Bronze"
+   },
+   {
+    "id": "BG37_012",
+    "role": "support",
+    "name": "Voyageuse du Crépuscule"
+   },
+   {
+    "id": "BG34_633",
+    "role": "support",
+    "name": "Garde draconique"
+   },
+   {
+    "id": "BG34_637t",
+    "role": "support",
+    "name": "Chromadrake bronze"
+   },
+   {
+    "id": "BG34_636t",
+    "role": "support",
+    "name": "Chromadrake vert"
+   },
+   {
+    "id": "BG34_638t",
+    "role": "optional",
+    "name": "Chromadrake rouge"
+   },
+   {
+    "id": "BG34_635t",
+    "role": "optional",
+    "name": "Chromadrake noir"
+   },
+   {
+    "id": "BG34_634t",
+    "role": "optional",
+    "name": "Chromadrake bleu"
+   },
+   {
+    "id": "BG32_820",
+    "role": "optional",
+    "name": "Amasseur flammécaille"
+   },
+   {
+    "id": "BG37_009",
+    "role": "optional",
+    "name": "Combattante du futur"
+   },
+   {
+    "id": "BG22_403",
+    "role": "optional",
+    "name": "Jeune Troublœil"
+   },
+   {
+    "id": "BG26_963",
+    "role": "early",
+    "name": "Synthé électrique"
+   },
+   {
+    "id": "BG28_168",
+    "role": "spell",
+    "name": "Anneau brillant"
+   },
+   {
+    "id": "BG37_Giant_307",
+    "role": "minor",
+    "name": "Voyageuse chronodistordue"
+   },
+   {
+    "id": "BG34_Giant_041",
+    "role": "minor",
+    "name": "Intendant chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_318",
+    "role": "major",
+    "name": "Troublœil chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_402",
+    "role": "major",
+    "name": "Combattante chronodistordue"
+   }
+  ],
+  "plan": "Des Dragons à Cri de guerre en montant ; pivoter quand Kalecgos arrive au niveau 5 avec un Arpenteur du crépuscule."
+ },
+ {
+  "name": "Shamanic Tidecaller",
+  "race": "MURLOC",
+  "rating": 0.6,
+  "score": 6.0,
+  "cards": [
+   {
+    "id": "BG36_704",
+    "role": "core",
+    "name": "Mande-flots chamanique"
+   },
+   {
+    "id": "BG37_023",
+    "role": "core",
+    "name": "Érudit aileron-de-sang"
+   },
+   {
+    "id": "BG26_137",
+    "role": "support",
+    "name": "Secrétaileron comptable"
+   },
+   {
+    "id": "BG26_354",
+    "role": "support",
+    "name": "Chorale de Murlocs"
+   },
+   {
+    "id": "BG37_864",
+    "role": "optional",
+    "name": "Recrue ambitieuse"
+   },
+   {
+    "id": "BG35_143",
+    "role": "optional",
+    "name": "Chef des eaux profondes"
+   },
+   {
+    "id": "BG34_142",
+    "role": "optional",
+    "name": "Victime de la mode"
+   },
+   {
+    "id": "BG35_149",
+    "role": "spell",
+    "name": "Clan des eaux profondes"
+   },
+   {
+    "id": "BG37_Giant_805",
+    "role": "minor",
+    "name": "Mycologue chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_207",
+    "role": "minor",
+    "name": "Murcule chronodistordu"
+   },
+   {
+    "id": "BG34_PreMadeChamp_049",
+    "role": "major",
+    "name": "Nagegrain chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_801",
+    "role": "major",
+    "name": "Astrobrasse chronodistordu"
+   }
+  ],
+  "plan": "Niveaux et Murlocs au début ; pivoter avec l'Appeleuse de marée chamanique au niveau 5, un sort de bonus à gauche de la main."
+ },
+ {
+  "name": "Divine Shield Mechs",
+  "race": "MECHANICAL",
+  "rating": 0.85,
+  "score": 8.0,
+  "cards": [
+   {
+    "id": "BG37_178",
+    "role": "core",
+    "name": "Générateur de Lumière"
+   },
+   {
+    "id": "BG37_173",
+    "role": "core",
+    "name": "Sanctificateur survolté"
+   },
+   {
+    "id": "BG35_883",
+    "role": "core",
+    "name": "Balinda Gîtepierre"
+   },
+   {
+    "id": "BG37_182",
+    "role": "core",
+    "name": "Mécanisme de défense"
+   },
+   {
+    "id": "BG37_019",
+    "role": "core",
+    "name": "As du marteau"
+   },
+   {
+    "id": "BGS_071",
+    "role": "support",
+    "name": "Déflect-o-bot"
+   },
+   {
+    "id": "BG26_148",
+    "role": "support",
+    "name": "Gratte-ferraille"
+   },
+   {
+    "id": "BG34_175",
+    "role": "support",
+    "name": "Jouteur de la casse"
+   },
+   {
+    "id": "BG37_180",
+    "role": "early",
+    "name": "Lance-robots"
+   },
+   {
+    "id": "BG33_817",
+    "role": "spell",
+    "name": "Sanctification"
+   },
+   {
+    "id": "BG37_181",
+    "role": "minor",
+    "name": "Mécareau chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_302",
+    "role": "minor",
+    "name": "Coptère chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_209",
+    "role": "major",
+    "name": "Sensei chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_171",
+    "role": "major",
+    "name": "Sanctificateur chronodistordu"
+   }
+  ],
+  "plan": "Bonus de Bouclier divin et Magnétisme au début ; pivoter au niveau 4 avec le Héros au marteau, Mécanisme de défense au 5, s'engager au 6."
+ },
+ {
+  "name": "Self-Damage Spell Demons",
+  "race": "DEMON",
+  "rating": 0.7,
+  "score": 7.9,
+  "cards": [
+   {
+    "id": "BG31_871",
+    "role": "core",
+    "name": "Garde de terreur fêlé"
+   },
+   {
+    "id": "BG32_892",
+    "role": "core",
+    "name": "Inquisiteur du Rêve"
+   },
+   {
+    "id": "BG33_823",
+    "role": "core",
+    "name": "Amirale du ciel Rogers"
+   },
+   {
+    "id": "BG33_825",
+    "role": "core",
+    "name": "Corsaire orgueilleux"
+   },
+   {
+    "id": "BG32_873",
+    "role": "core",
+    "name": "Corrupteur cendreux"
+   },
+   {
+    "id": "BGS_004",
+    "role": "early",
+    "name": "Tisse-colère"
+   },
+   {
+    "id": "BG26_174",
+    "role": "early",
+    "name": "Réenrouleur d’âme"
+   },
+   {
+    "id": "BG26_524",
+    "role": "optional",
+    "name": "Malchezaar, prince du rythme"
+   },
+   {
+    "id": "BG37_008",
+    "role": "optional",
+    "name": "Diablonarchiste"
+   },
+   {
+    "id": "BG26_525",
+    "role": "optional",
+    "name": "Percussionniste grandiose"
+   },
+   {
+    "id": "BG33_815",
+    "role": "spell",
+    "name": "Prime généreuse"
+   },
+   {
+    "id": "BG34_Giant_584",
+    "role": "minor",
+    "name": "Kil’rek chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_360",
+    "role": "major",
+    "name": "Danseuse chronodistordue"
+   },
+   {
+    "id": "BG34_PreMadeChamp_013",
+    "role": "major",
+    "name": "Diablotinfiltré chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_503",
+    "role": "major",
+    "name": "Garde de terreur chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_596",
+    "role": "major",
+    "name": "Archimonde chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_313",
+    "role": "major",
+    "name": "Kil’jaeden chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_311",
+    "role": "major",
+    "name": "Shivarra chronodistordue"
+   }
+  ],
+  "plan": "Tisseuse de colère et Rembobineur d'âme au début ; pivoter au niveau 6 avec le Garde-terreur chauve-souris."
+ },
+ {
+  "name": "Tichondrius (Battlecry)",
+  "race": "DEMON",
+  "rating": 0.55,
+  "score": 6.8,
+  "cards": [
+   {
+    "id": "BG26_523",
+    "role": "core",
+    "name": "Tichondrius"
+   },
+   {
+    "id": "BGS_004",
+    "role": "core",
+    "name": "Tisse-colère"
+   },
+   {
+    "id": "BG26_174",
+    "role": "core",
+    "name": "Réenrouleur d’âme"
+   },
+   {
+    "id": "BG26_524",
+    "role": "core",
+    "name": "Malchezaar, prince du rythme"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "core",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BG_LOE_077",
+    "role": "core",
+    "name": "Brann Barbe-de-Bronze"
+   },
+   {
+    "id": "BG26_525",
+    "role": "support",
+    "name": "Percussionniste grandiose"
+   },
+   {
+    "id": "BG37_008",
+    "role": "optional",
+    "name": "Diablonarchiste"
+   },
+   {
+    "id": "BG36_731",
+    "role": "optional",
+    "name": "Diablonnettiste"
+   },
+   {
+    "id": "BG37_007",
+    "role": "optional",
+    "name": "Partisan de la souffrance"
+   },
+   {
+    "id": "BG36_880",
+    "role": "spell",
+    "name": "Folie méthodique"
+   },
+   {
+    "id": "BG34_Giant_584",
+    "role": "minor",
+    "name": "Kil’rek chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_502",
+    "role": "major",
+    "name": "Pogoteur chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_596",
+    "role": "major",
+    "name": "Archimonde chronodistordu"
+   }
+  ],
+  "plan": "Tisseuse de colère, Rembobineur d'âme et Imp-érial au début ; pivoter quand Tichondrius arrive au niveau 6 ; garder 16 PV jusqu'aux 4 derniers."
+ },
+ {
+  "name": "Freedom Fighter",
+  "race": "PIRATE",
+  "rating": 0.6,
+  "score": 6.0,
+  "cards": [
+   {
+    "id": "BG37_033",
+    "role": "core",
+    "name": "Combattant pour la liberté"
+   },
+   {
+    "id": "BG37_231",
+    "role": "support",
+    "name": "Banquier véreux"
+   },
+   {
+    "id": "BG37_031",
+    "role": "support",
+    "name": "Marchandeur agressif"
+   },
+   {
+    "id": "BG26_810",
+    "role": "support",
+    "name": "Estafette de poudre à canon"
+   },
+   {
+    "id": "BG37_238",
+    "role": "early",
+    "name": "Matelot au rabais"
+   },
+   {
+    "id": "BG37_232",
+    "role": "optional",
+    "name": "Poursuivante impitoyable"
+   },
+   {
+    "id": "BG26_814",
+    "role": "optional",
+    "name": "Barde romantique"
+   },
+   {
+    "id": "BG37_314",
+    "role": "optional",
+    "name": "Artilleuse ambitieuse"
+   },
+   {
+    "id": "BG34_Giant_066",
+    "role": "minor",
+    "name": "Pirate chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_001",
+    "role": "minor",
+    "name": "Artiste chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_231",
+    "role": "major",
+    "name": "Réceptionniste chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_327",
+    "role": "major",
+    "name": "Peggy chronodistordue"
+   }
+  ],
+  "plan": "Pirates bon marché et sorts de taverne en montant ; s'engager quand le Combattant de la liberté arrive."
+ },
+ {
+  "name": "Ominous Ooze (Aberrations)",
+  "race": "BEAST",
+  "rating": 0.85,
+  "score": 8.8,
+  "cards": [
+   {
+    "id": "BG37_514",
+    "role": "core",
+    "name": "Limon menaçant"
+   },
+   {
+    "id": "BGS_078",
+    "role": "core",
+    "name": "Ara monstrueux"
+   },
+   {
+    "id": "BG25_354",
+    "role": "core",
+    "name": "Titus Vaillefendre"
+   },
+   {
+    "id": "BG37_512",
+    "role": "core",
+    "name": "Nécromancien sans-visage"
+   },
+   {
+    "id": "BG37_052",
+    "role": "support",
+    "name": "Ombrefiel dégingandé"
+   },
+   {
+    "id": "BG36_312",
+    "role": "support",
+    "name": "Recruteur torve-esprit"
+   },
+   {
+    "id": "BG27_084",
+    "role": "support",
+    "name": "Scarabée alerte"
+   },
+   {
+    "id": "BG37_521",
+    "role": "early",
+    "name": "Limon maladif"
+   },
+   {
+    "id": "BG36_308",
+    "role": "early",
+    "name": "Agent sans-visage"
+   },
+   {
+    "id": "BGFYM_005",
+    "role": "optional",
+    "name": "Messager Aph’lass"
+   },
+   {
+    "id": "BG37_051",
+    "role": "optional",
+    "name": "Infestateur des tréfonds"
+   },
+   {
+    "id": "BG37_049",
+    "role": "optional",
+    "name": "Tourmenteur corrompu"
+   },
+   {
+    "id": "BG37_510",
+    "role": "optional",
+    "name": "Surveillant impitoyable"
+   },
+   {
+    "id": "BG36_099",
+    "role": "optional",
+    "name": "Tortionnaire de l’esprit"
+   },
+   {
+    "id": "BG34_HeroPowerSpell_009",
+    "role": "minor",
+    "name": "Pouvoir de Teron"
+   },
+   {
+    "id": "BG37_Giant_521",
+    "role": "major",
+    "name": "Soldat chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_526",
+    "role": "major",
+    "name": "K’Thir chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_528",
+    "role": "major",
+    "name": "Convertisseur chronodistordu"
+   },
+   {
+    "id": "BG37_515",
+    "role": "major",
+    "name": "Réplicateur chronodistordu"
+   }
+  ],
+  "plan": "Le Ralliement de la Vase maladive pour des Vases croissantes, vendre l'Opérative sans visage ; s'engager avec l'Ara monstrueux et la Vase menaçante."
+ },
+ {
+  "name": "Goldrinn (Deathrattle)",
+  "race": "BEAST",
+  "rating": 0.7,
+  "score": 7.7,
+  "cards": [
+   {
+    "id": "BGS_018",
+    "role": "core",
+    "name": "Goldrinn, le grand loup"
+   },
+   {
+    "id": "BGS_078",
+    "role": "core",
+    "name": "Ara monstrueux"
+   },
+   {
+    "id": "BG25_354",
+    "role": "core",
+    "name": "Titus Vaillefendre"
+   },
+   {
+    "id": "BG26_802",
+    "role": "core",
+    "name": "Ça donne la banane"
+   },
+   {
+    "id": "BG27_084",
+    "role": "support",
+    "name": "Scarabée alerte"
+   },
+   {
+    "id": "BG35_604",
+    "role": "optional",
+    "name": "Seigneur des égouts"
+   },
+   {
+    "id": "BG19_010",
+    "role": "optional",
+    "name": "Rat d’égout"
+   },
+   {
+    "id": "BG37_330",
+    "role": "optional",
+    "name": "Puissant U’cha"
+   },
+   {
+    "id": "BG36_204",
+    "role": "optional",
+    "name": "Griffon chasseur de têtes"
+   },
+   {
+    "id": "BG37_Giant_302",
+    "role": "minor",
+    "name": "Louveteau chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_303",
+    "role": "major",
+    "name": "Rongeur de cage chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_362",
+    "role": "major",
+    "name": "Goldrinn chronodistordu"
+   },
+   {
+    "id": "BG34_Giant_370",
+    "role": "major",
+    "name": "Faucon-pérégrin chronodistordu"
+   }
+  ],
+  "plan": "Ara monstrueux tôt en montant de niveau ; Titus Rivendare tôt ; pivoter quand Goldrinn arrive au niveau 6."
+ },
+ {
+  "name": "Timewarped Clan Trainer",
+  "race": "ALL",
+  "rating": 1.0,
+  "score": 9.4,
+  "cards": [
+   {
+    "id": "BG37_Giant_891",
+    "role": "core",
+    "name": "Entraîneur chronodistordu"
+   },
+   {
+    "id": "BG25_016",
+    "role": "optional",
+    "name": "Tir précis de Sin’dorei"
+   },
+   {
+    "id": "BG23_318",
+    "role": "optional",
+    "name": "Leeroy le Téméraire"
+   },
+   {
+    "id": "BG22_402",
+    "role": "optional",
+    "name": "Reine mantide"
+   },
+   {
+    "id": "BGS_131",
+    "role": "optional",
+    "name": "Spore mortelle"
+   },
+   {
+    "id": "BG37_Giant_899",
+    "role": "major",
+    "name": "Morchie chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_886",
+    "role": "major",
+    "name": "Rituel d’atrocité chronodistordu"
+   }
+  ],
+  "plan": "Ne pas s'engager tôt ; prendre un Entraîneur de clan chronodistordu, pivoter avec deux sur le board, garder les serviteurs anti-scaling pour la fin."
+ },
+ {
+  "name": "Eclectic Musician",
+  "race": "ALL",
+  "rating": 0.55,
+  "score": 6.8,
+  "cards": [
+   {
+    "id": "BG37_318",
+    "role": "core",
+    "name": "Musicien éclectique"
+   },
+   {
+    "id": "BG31_301",
+    "role": "core",
+    "name": "Ingénieur efficace"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "core",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BGS_126",
+    "role": "optional",
+    "name": "Élémentaire du feu de brousse"
+   },
+   {
+    "id": "BG26_817",
+    "role": "optional",
+    "name": "Collectionneur de lames"
+   },
+   {
+    "id": "BG36_333",
+    "role": "optional",
+    "name": "Géante récidiviste"
+   },
+   {
+    "id": "BG37_182",
+    "role": "optional",
+    "name": "Mécanisme de défense"
+   },
+   {
+    "id": "BG37_051",
+    "role": "optional",
+    "name": "Infestateur des tréfonds"
+   },
+   {
+    "id": "BG33_823",
+    "role": "optional",
+    "name": "Amirale du ciel Rogers"
+   },
+   {
+    "id": "BG33_825",
+    "role": "optional",
+    "name": "Corsaire orgueilleux"
+   },
+   {
+    "id": "BG34_Giant_205",
+    "role": "minor",
+    "name": "Nalaa chronodistordue"
+   },
+   {
+    "id": "BG34_HeroPowerSpell_006",
+    "role": "minor",
+    "name": "Pouvoir de George"
+   },
+   {
+    "id": "BG34_Giant_679",
+    "role": "major",
+    "name": "Chimère chronodistordue"
+   },
+   {
+    "id": "BG34_Giant_684",
+    "role": "major",
+    "name": "Mythrax chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_901",
+    "role": "major",
+    "name": "Boule chronodistordue"
+   },
+   {
+    "id": "BG37_Giant_892",
+    "role": "major",
+    "name": "Saule chronodistordu"
+   },
+   {
+    "id": "BG37_Giant_894",
+    "role": "major",
+    "name": "Phalange chronodistordue"
+   },
+   {
+    "id": "BG34_Treasure_955",
+    "role": "major",
+    "name": "Dorificateur chronodistordu"
+   }
+  ],
+  "plan": "Niveau 5 pour le Musicien éclectique et l'Ingénieur efficace, puis l'Enchanteur drakkari ; des types tous différents sur le board."
+ },
+ {
+  "name": "Bloodfin Scholar (Handbuff)",
+  "race": "ALL",
+  "rating": 0.55,
+  "score": 6.7,
+  "cards": [
+   {
+    "id": "BG37_023",
+    "role": "core",
+    "name": "Érudit aileron-de-sang"
+   },
+   {
+    "id": "BG37_862",
+    "role": "support",
+    "name": "Glapie"
+   },
+   {
+    "id": "BG26_ICC_901",
+    "role": "support",
+    "name": "Enchanteresse drakkari"
+   },
+   {
+    "id": "BG31_301",
+    "role": "support",
+    "name": "Ingénieur efficace"
+   }
+  ],
+  "plan": "Pivoter quand l'Érudit nageoire-de-sang sort d'une découverte de niveau 5, avec assez de PV."
+ }
+]
